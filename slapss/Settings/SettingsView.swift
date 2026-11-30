@@ -8,6 +8,7 @@
 
 import AppKit
 import EventKit
+import StoreKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -16,6 +17,7 @@ struct SettingsView: View {
     @EnvironmentObject private var lm: LocalizationManager
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.requestReview) private var requestReview
     /// The About banner's mesh drifts only while this window is key.
     @Environment(\.controlActiveState) private var activeState
 
@@ -35,6 +37,13 @@ struct SettingsView: View {
         .frame(width: 480, height: 380)
         .task {
             aggregator.refreshSourcesIfNecessary()
+            if ReviewPrompt.isDue() {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard activeState == .key, ReviewPrompt.isDue() else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                ReviewPrompt.markAsked()
+                requestReview()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             aggregator.refreshSourcesIfNecessary()
@@ -350,6 +359,15 @@ struct SettingsView: View {
                 LabeledContent(lm["settings.about.sourceCode"]) {
                     Button("github.com/theshiver/slapss-app") {
                         if let url = URL(string: "https://github.com/theshiver/slapss-app") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.link)
+                }
+
+                LabeledContent(lm["settings.about.rate"]) {
+                    Button(lm["settings.about.rateButton"]) {
+                        if let url = ReviewPrompt.appStoreReviewURL {
                             NSWorkspace.shared.open(url)
                         }
                     }

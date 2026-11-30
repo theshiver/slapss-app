@@ -138,10 +138,9 @@ struct MenuBarContentView: View {
         .background(Tokens.paper)
         .onChange(of: popoverVisibility.isVisible) { _, isVisible in
             guard isVisible, ReviewPrompt.isDue() else { return }
-            // Let the popover settle, and skip it if the user already closed
-            // it (clicked Join, for example). Unasked, it waits for next time.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 guard popoverVisibility.isVisible else { return }
+                NSApp.activate(ignoringOtherApps: true)
                 ReviewPrompt.markAsked()
                 requestReview()
             }

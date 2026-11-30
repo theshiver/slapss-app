@@ -5,6 +5,11 @@ All notable user-facing changes to Slapss.
 This file is the source of truth for release notes. The public web changelog and
 GitHub Releases are generated from it.
 
+## v2.4.1 — November 30, 2026
+
+- **Improved:** Added a direct "Rate Slapss" link in Preferences → About across all 8 languages.
+- **Fixed:** Made the native Mac App Store rating prompt activate Slapss before presenting and also check when opening Preferences so menu bar sessions no longer swallow it.
+
 ## v2.4.0 — November 23, 2026
 
 - **New:** Connect your **Google Calendar** account directly inside Slapss with read-only OAuth, no macOS Calendar.app setup required. Tokens stay in your Mac's Keychain.

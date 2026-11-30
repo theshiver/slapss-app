@@ -13,20 +13,23 @@ import Foundation
 enum ReviewPrompt {
     private static let joinCountKey = "slapss.joinCount"
     private static let askedVersionKey = "slapss.reviewRequestedVersion"
-    private static let joinsBeforeAsking = 5
+    private static let joinsBeforeAsking = 3
+
+    static let appStoreReviewURL = URL(string: "https://apps.apple.com/app/id6767488326?action=write-review")
 
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     }
 
-    /// Called when Join actually opened a meeting link.
     static func recordJoin(defaults: UserDefaults = .standard) {
         defaults.set(defaults.integer(forKey: joinCountKey) + 1, forKey: joinCountKey)
     }
 
-    /// Enough joins, and not yet asked in this app version.
     static func isDue(defaults: UserDefaults = .standard) -> Bool {
-        defaults.integer(forKey: joinCountKey) >= joinsBeforeAsking
+        #if DEBUG
+        if DemoMode.skipsOnboarding { return false }
+        #endif
+        return defaults.integer(forKey: joinCountKey) >= joinsBeforeAsking
             && defaults.string(forKey: askedVersionKey) != appVersion
     }
 
