@@ -5,6 +5,10 @@ All notable user-facing changes to Slapss.
 This file is the source of truth for release notes. The public web changelog and
 GitHub Releases are generated from it.
 
+## Unreleased
+
+- New: Google Meet links can open in the Google Meet app you installed from Chrome, instead of your default browser. Turn it on in Settings under Google Meet. If the app is not installed, links open in your browser as before. By default nothing changes.
+
 ## v2.4.1 — November 30, 2026
 
 - **Improved:** Added a direct "Rate Slapss" link in Preferences → About across all 8 languages.
