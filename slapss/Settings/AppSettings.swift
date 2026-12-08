@@ -40,6 +40,7 @@ final class AppSettings: ObservableObject {
         static let showAlertOnAllScreens = "slapss.showAlertOnAllScreens"
         static let authUserByCalendar = "slapss.authUserByCalendar"
         static let enableGoogleAuthUser = "slapss.enableGoogleAuthUser"
+        static let openMeetInChromeApp = AppSettings.openMeetInChromeAppKey
         static let overlayLeadTimeSeconds = "slapss.overlayLeadTimeSeconds"
         static let showReminderOverlay = "slapss.showReminderOverlay"
         static let onlyAcceptedMeetings = "slapss.onlyAcceptedMeetings"
@@ -196,6 +197,21 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(enableGoogleAuthUser, forKey: Key.enableGoogleAuthUser) }
     }
 
+    /// When true, `meet.google.com` join links open in the Google Meet web
+    /// app installed from Chrome ("Install Google Meet" / Cast, save and
+    /// share → Install page as app) instead of the default browser. Falls
+    /// back to the default browser when that app isn't installed. Off by
+    /// default, so existing users see no change.
+    @Published var openMeetInChromeApp: Bool {
+        didSet { defaults.set(openMeetInChromeApp, forKey: Key.openMeetInChromeApp) }
+    }
+
+    /// Public because `MeetingURLOpener` reads it straight from
+    /// `UserDefaults.standard`: one of its callers (the notification "Join"
+    /// action in `AppDelegate`) has no `AppSettings` to pass in. Same pattern
+    /// as `ReviewPrompt`.
+    nonisolated static let openMeetInChromeAppKey = "slapss.openMeetInChromeApp"
+
     /// Color theme for the popover and the full-screen overlay. Default:
     /// `.sunset` — the original look, so existing users see no change.
     @Published var theme: AppTheme {
@@ -271,6 +287,9 @@ final class AppSettings: ObservableObject {
 
         // Defaults to false (UserDefaults.bool returns false for a missing key).
         self.enableGoogleAuthUser = defaults.bool(forKey: Key.enableGoogleAuthUser)
+
+        // Defaults to false (UserDefaults.bool returns false for a missing key).
+        self.openMeetInChromeApp = defaults.bool(forKey: Key.openMeetInChromeApp)
 
         // Defaults to 0 (at exact start). UserDefaults.integer returns 0 for a
         // missing key, which is exactly the legacy behaviour — no dance needed.

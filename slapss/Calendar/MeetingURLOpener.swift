@@ -9,9 +9,12 @@
 //  Behavior:
 //   - Microsoft Teams URLs are rewritten to `msteams://` so the desktop app
 //     handles them directly. Falls back to https if Teams.app isn't installed.
-//   - Zoom / Google Meet / Webex / others: their https join pages already
-//     redirect to the native app on launch via their own custom URL schemes,
-//     so opening the original URL is sufficient.
+//   - Google Meet URLs open in the Chrome-installed Google Meet web app when
+//     the user turned on Settings → Google Meet → "Open in the Chrome Google Meet
+//     app" and that app is installed. Otherwise the default browser.
+//   - Zoom / Webex / others: their https join pages already redirect to the
+//     native app on launch via their own custom URL schemes, so opening the
+//     original URL is sufficient.
 //
 
 import AppKit
@@ -19,6 +22,19 @@ import Foundation
 
 @MainActor
 enum MeetingURLOpener {
+    /// Bundle identifier of the Google Meet web app that Chrome installs into
+    /// `~/Applications/Chrome Apps.localized/`. The suffix is Meet's fixed
+    /// Chrome web-app id, so it is the same on every Mac. The app is a thin
+    /// shim: LaunchServices hands it the URL and Chrome opens it in the Meet
+    /// app window, since meet.google.com is inside the app's scope.
+    static let chromeMeetAppBundleID = "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan"
+
+    /// The installed Chrome Meet app, or nil. A LaunchServices lookup, so it
+    /// works inside the sandbox without a file-access entitlement.
+    static var chromeMeetAppURL: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeMeetAppBundleID)
+    }
+
     /// - Parameter authUser: the Google `authuser` index for this meeting's
     ///   calendar, if the user configured one. When set and the URL is a
     ///   `meet.google.com` link, `?authuser=N` is applied so the meeting opens
@@ -34,6 +50,20 @@ enum MeetingURLOpener {
                 NSWorkspace.shared.open(deepLink)
                 return
             }
+        }
+
+        if target.host?.contains("meet.google.com") == true,
+           UserDefaults.standard.bool(forKey: AppSettings.openMeetInChromeAppKey),
+           let meetApp = chromeMeetAppURL {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.open([target], withApplicationAt: meetApp, configuration: configuration) { _, error in
+                // The shim can fail to launch (Chrome removed but the shim
+                // left behind). Don't lose the join: use the default browser.
+                guard error != nil else { return }
+                Task { @MainActor in NSWorkspace.shared.open(target) }
+            }
+            return
         }
 
         NSWorkspace.shared.open(target)
