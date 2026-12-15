@@ -21,7 +21,6 @@
 
 import AppKit
 import AuthenticationServices
-import CryptoKit
 import Foundation
 
 @MainActor
@@ -97,19 +96,14 @@ final class MSALClient: NSObject {
     func signIn() async throws {
         guard isConfigured else { throw SignInError.notConfigured }
 
-        let codeVerifier = Self.generateCodeVerifier()
-        let codeChallenge = Self.computeCodeChallenge(verifier: codeVerifier)
+        let codeVerifier = try OAuthSecurityHelper.generateRandomBase64URL(byteCount: 32)
+        let codeChallenge = OAuthSecurityHelper.computeCodeChallenge(verifier: codeVerifier)
+        let state = try OAuthSecurityHelper.generateRandomBase64URL(byteCount: 32)
 
-        let authURL = buildAuthorizeURL(codeChallenge: codeChallenge)
+        let authURL = Self.buildAuthorizeURL(codeChallenge: codeChallenge, state: state)
         let callbackURL = try await presentAuthSession(url: authURL)
 
-        guard let code = extractAuthorizationCode(from: callbackURL) else {
-            // The redirect might carry an OAuth error — surface it.
-            if let oauthError = extractOAuthError(from: callbackURL) {
-                throw SignInError.tokenExchange(oauthError)
-            }
-            throw SignInError.invalidCallback
-        }
+        let code = try Self.resolveAuthorizationCode(from: callbackURL, expectedState: state)
 
         let exchanged = try await exchangeCodeForTokens(code: code, codeVerifier: codeVerifier)
         try saveTokens(exchanged)
@@ -160,22 +154,9 @@ final class MSALClient: NSObject {
         return .unknown(nsError.localizedDescription)
     }
 
-    // MARK: - PKCE
-
-    private static func generateCodeVerifier() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        return Data(bytes).base64URLEncodedString()
-    }
-
-    private static func computeCodeChallenge(verifier: String) -> String {
-        let digest = SHA256.hash(data: Data(verifier.utf8))
-        return Data(digest).base64URLEncodedString()
-    }
-
     // MARK: - URL building
 
-    private func buildAuthorizeURL(codeChallenge: String) -> URL {
+    static func buildAuthorizeURL(codeChallenge: String, state: String) -> URL {
         let endpoint = MSALConfig.authorityURL.appendingPathComponent("oauth2/v2.0/authorize")
         var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
         // offline_access is required to receive a refresh_token for silent renewal.
@@ -186,6 +167,7 @@ final class MSALClient: NSObject {
             URLQueryItem(name: "redirect_uri", value: MSALConfig.redirectURI),
             URLQueryItem(name: "response_mode", value: "query"),
             URLQueryItem(name: "scope", value: scope),
+            URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "prompt", value: "select_account"),
@@ -193,14 +175,34 @@ final class MSALClient: NSObject {
         return components.url!
     }
 
-    private func extractAuthorizationCode(from url: URL) -> String? {
+    static func resolveAuthorizationCode(from callbackURL: URL, expectedState: String) throws -> String {
+        guard OAuthSecurityHelper.isValidCallback(
+            callbackURL,
+            expectedRedirectURI: MSALConfig.redirectURI,
+            expectedState: expectedState
+        ) else {
+            throw SignInError.invalidCallback
+        }
+
+        guard let code = extractAuthorizationCode(from: callbackURL) else {
+            // The redirect might carry an OAuth error — surface it.
+            if let oauthError = extractOAuthError(from: callbackURL) {
+                throw SignInError.tokenExchange(oauthError)
+            }
+            throw SignInError.invalidCallback
+        }
+
+        return code
+    }
+
+    private static func extractAuthorizationCode(from url: URL) -> String? {
         URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?
             .first(where: { $0.name == "code" })?
             .value
     }
 
-    private func extractOAuthError(from url: URL) -> String? {
+    private static func extractOAuthError(from url: URL) -> String? {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let err = items.first(where: { $0.name == "error" })?.value else {
             return nil
@@ -413,16 +415,5 @@ extension MSALClient: ASWebAuthenticationPresentationContextProviding {
             if let window = NSApp.windows.first(where: { $0.isVisible }) { return window }
             return ASPresentationAnchor()
         }
-    }
-}
-
-// MARK: - Base64URL
-
-private extension Data {
-    func base64URLEncodedString() -> String {
-        base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
     }
 }
