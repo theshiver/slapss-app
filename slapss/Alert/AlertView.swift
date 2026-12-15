@@ -638,12 +638,17 @@ struct AlertView: View {
     // MARK: - Platform detection
 
     private var platformBadge: some View {
-        let url = meeting.joinURL?.absoluteString.lowercased() ?? ""
         let color: Color
-        if url.contains("zoom.us") { color = Color(rgb: 0x3a8ad0) }
-        else if url.contains("teams.microsoft") || url.contains("teams.live") { color = Color(rgb: 0x6b6cd0) }
-        else if url.contains("meet.google") { color = Color(rgb: 0x3aa86b) }
-        else { color = Color(rgb: 0x888888) }
+        switch meeting.joinURL.flatMap(MeetingProvider.resolve) {
+        case .zoom:
+            color = Color(rgb: 0x3a8ad0)
+        case .teams, .teamsLive:
+            color = Color(rgb: 0x6b6cd0)
+        case .googleMeet:
+            color = Color(rgb: 0x3aa86b)
+        default:
+            color = Color(rgb: 0x888888)
+        }
 
         return ZStack {
             RoundedRectangle(cornerRadius: 6).fill(color)
@@ -655,12 +660,18 @@ struct AlertView: View {
     }
 
     private var joinLabel: String {
-        let url = meeting.joinURL?.absoluteString.lowercased() ?? ""
-        if url.contains("zoom.us") { return lm["alert.join.zoom"] }
-        if url.contains("teams.microsoft") || url.contains("teams.live") { return lm["alert.join.teams"] }
-        if url.contains("meet.google") { return lm["alert.join.meet"] }
-        if url.contains("webex.com") { return lm["alert.join.webex"] }
-        return lm["alert.join.generic"]
+        switch meeting.joinURL.flatMap(MeetingProvider.resolve) {
+        case .zoom:
+            return lm["alert.join.zoom"]
+        case .teams, .teamsLive:
+            return lm["alert.join.teams"]
+        case .googleMeet:
+            return lm["alert.join.meet"]
+        case .webex:
+            return lm["alert.join.webex"]
+        default:
+            return lm["alert.join.generic"]
+        }
     }
 
     // MARK: - Time formatting
