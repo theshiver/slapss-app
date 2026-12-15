@@ -260,8 +260,12 @@ private struct MeshCard: ViewModifier {
                         tint: dark ? 0.55 : 0.3,
                         animating: animating
                     )
-                    .animation(.easeInOut(duration: 1.5), value: energy)
-                    .transaction { $0.disablesAnimations = false }
+                    .animation(animating ? .easeInOut(duration: 1.5) : nil, value: energy)
+                    .transaction {
+                        if animating {
+                            $0.disablesAnimations = false
+                        }
+                    }
 
                     LinearGradient(
                         colors: [.white.opacity(dark ? 0.10 : 0.45), .white.opacity(0)],
