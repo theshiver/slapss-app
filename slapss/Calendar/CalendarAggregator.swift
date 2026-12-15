@@ -78,11 +78,11 @@ final class CalendarAggregator: ObservableObject {
     private var didStart = false
 
     init(
-        eventKit: EventKitSource = EventKitSource(),
+        eventKit: EventKitSource? = nil,
         graphFetcher: (@MainActor (TimeInterval) async -> [MeetingEvent])? = nil,
         googleFetcher: (@MainActor (TimeInterval) async -> [MeetingEvent])? = nil
     ) {
-        self.eventKit = eventKit
+        self.eventKit = eventKit ?? EventKitSource()
         self.graphFetcherOverride = graphFetcher
         self.googleFetcherOverride = googleFetcher
 
