@@ -11,7 +11,7 @@ import Foundation
 /// Supported video conferencing providers identified strictly from a parsed
 /// HTTPS URL's host. Shared across link detection, alert UI badging, and
 /// URL opening so every surface enforces the exact same allowlist.
-enum MeetingProvider: Equatable {
+nonisolated enum MeetingProvider: Equatable {
     case zoom
     case teams
     case teamsLive
@@ -81,14 +81,14 @@ enum MeetingLinkDetector {
     /// `MeetingProvider.resolve(_:)` remains the authoritative validation gate.
     private static let patterns: [(name: String, regex: NSRegularExpression)] = {
         let raws: [(String, String)] = [
-            ("Zoom",       #"https://(?:[a-zA-Z0-9-]+\.)*zoom\.us\.?/[^\s<>"]+"#),
-            ("Teams",      #"https://teams\.microsoft\.com\.?/[^\s<>"]+"#),
-            ("Teams Live", #"https://teams\.live\.com\.?/[^\s<>"]+"#),
-            ("Meet",       #"https://meet\.google\.com\.?/[^\s<>"]+"#),
-            ("Webex",      #"https://(?:[a-zA-Z0-9-]+\.)*webex\.com\.?/[^\s<>"]+"#),
-            ("Whereby",    #"https://(?:[a-zA-Z0-9-]+\.)*whereby\.com\.?/[^\s<>"]+"#),
-            ("Around",     #"https://meet\.around\.co\.?/[^\s<>"]+"#),
-            ("Telemost",   #"https://telemost\.(?:[a-zA-Z0-9-]+\.)*yandex\.(?:ru|com)\.?/[^\s<>"]+"#),
+            ("Zoom",       #"https?://(?:[a-zA-Z0-9-]+\.)*zoom\.us\.?/[^\s<>"]+"#),
+            ("Teams",      #"https?://teams\.microsoft\.com\.?/[^\s<>"]+"#),
+            ("Teams Live", #"https?://teams\.live\.com\.?/[^\s<>"]+"#),
+            ("Meet",       #"https?://meet\.google\.com\.?/[^\s<>"]+"#),
+            ("Webex",      #"https?://(?:[a-zA-Z0-9-]+\.)*webex\.com\.?/[^\s<>"]+"#),
+            ("Whereby",    #"https?://(?:[a-zA-Z0-9-]+\.)*whereby\.com\.?/[^\s<>"]+"#),
+            ("Around",     #"https?://meet\.around\.co\.?/[^\s<>"]+"#),
+            ("Telemost",   #"https?://telemost\.(?:[a-zA-Z0-9-]+\.)*yandex\.(?:ru|com)\.?/[^\s<>"]+"#),
         ]
         return raws.compactMap { name, raw in
             guard let regex = try? NSRegularExpression(pattern: raw, options: [.caseInsensitive]) else {
@@ -118,13 +118,21 @@ enum MeetingLinkDetector {
                 // Strip trailing punctuation that often gets glued to URLs
                 // when parsing email-style descriptions.
                 let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:)]"))
-                guard let url = URL(string: cleaned),
+                guard let url = URL(string: upgradingToHTTPS(cleaned)),
                       MeetingProvider.resolve(url) != nil,
                       !assetExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 return url
             }
         }
         return nil
+    }
+
+    /// Some invitations still carry a plain `http://` join link. Every provider
+    /// here serves https on the same host, so upgrade the link rather than drop
+    /// it: `MeetingProvider.resolve` accepts https only.
+    private static func upgradingToHTTPS(_ link: String) -> String {
+        guard link.lowercased().hasPrefix("http://") else { return link }
+        return "https://" + link.dropFirst("http://".count)
     }
 
     // MARK: - Click-protection wrappers

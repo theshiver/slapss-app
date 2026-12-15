@@ -74,7 +74,7 @@ enum MeetingURLOpener {
             }
         }
 
-        if target.host?.contains("meet.google.com") == true,
+        if provider == .googleMeet,
            UserDefaults.standard.bool(forKey: AppSettings.openMeetInChromeAppKey),
            let meetApp = chromeMeetAppURL {
             let configuration = NSWorkspace.OpenConfiguration()
