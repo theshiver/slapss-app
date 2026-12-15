@@ -276,6 +276,13 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Toggle(lm["settings.googleMeet.chromeApp"], isOn: $settings.openMeetInChromeApp)
+                Text(lm[MeetingURLOpener.chromeMeetAppURL == nil
+                        ? "settings.googleMeet.chromeAppMissing"
+                        : "settings.googleMeet.chromeAppDescription"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section(lm["settings.section.startup"]) {

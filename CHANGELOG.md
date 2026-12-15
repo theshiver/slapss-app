@@ -7,6 +7,7 @@ GitHub Releases are generated from it.
 
 ## Unreleased
 
+- **New:** Google Meet links can open in the Google Meet app you installed from Chrome, instead of your default browser. Turn it on in Preferences under Google Meet. It is off by default, and if the app is not installed, links open in your browser as before.
 - **Fixed:** Turning **Only alert for accepted meetings** on or off now takes effect right away, including for heads-up notifications that were already scheduled.
 - **Improved:** Slapss does less work in the background while the menu bar popover is closed, and while a full-screen alert is on screen.
 

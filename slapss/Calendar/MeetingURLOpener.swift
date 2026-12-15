@@ -9,9 +9,12 @@
 //  Behavior:
 //   - Microsoft Teams URLs are rewritten to `msteams://` so the desktop app
 //     handles them directly. Falls back to https if Teams.app isn't installed.
-//   - Zoom / Google Meet / Webex / others: their https join pages already
-//     redirect to the native app on launch via their own custom URL schemes,
-//     so opening the original URL is sufficient.
+//   - Google Meet URLs open in the Chrome-installed Google Meet web app when
+//     the user turned on Settings → Google Meet → "Open in the Chrome Google Meet
+//     app" and that app is installed. Otherwise the default browser.
+//   - Zoom / Webex / others: their https join pages already redirect to the
+//     native app on launch via their own custom URL schemes, so opening the
+//     original URL is sufficient.
 //
 
 import AppKit
@@ -19,6 +22,39 @@ import Foundation
 
 @MainActor
 enum MeetingURLOpener {
+    /// Google Meet's Chrome web-app id. Fixed for Meet, so it is the same on
+    /// every Mac.
+    private static let chromeMeetAppID = "kjgfgldnnfoeklkmfkjfagphfepbbdan"
+
+    /// Bundle identifiers the Google Meet web app that Chrome installs into
+    /// `~/Applications/Chrome Apps.localized/` can have, most likely first.
+    /// Chrome builds them in `GetBundleIdentifierForShim`
+    /// (chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.mm):
+    /// `com.google.Chrome.app.<app id>` for a multi-profile shim, or
+    /// `com.google.Chrome.app.<profile folder, spaces as hyphens>-<app id>`
+    /// for a shim tied to one profile. Profile folders are "Default" and
+    /// "Profile N"; the first few cover nearly everyone.
+    ///
+    /// The app is a thin shim: LaunchServices hands it the URL and Chrome
+    /// opens it in the Meet app window, since meet.google.com is inside the
+    /// app's scope.
+    static let chromeMeetAppBundleIDs: [String] = {
+        let base = "com.google.Chrome.app."
+        let profiles = ["Default"] + (1...9).map { "Profile-\($0)" }
+        return [base + chromeMeetAppID] + profiles.map { base + $0 + "-" + chromeMeetAppID }
+    }()
+
+    /// The installed Chrome Meet app, or nil. LaunchServices lookups, so this
+    /// works inside the sandbox without a file-access entitlement.
+    static var chromeMeetAppURL: URL? {
+        for bundleID in chromeMeetAppBundleIDs {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                return url
+            }
+        }
+        return nil
+    }
+
     /// - Parameter authUser: the Google `authuser` index for this meeting's
     ///   calendar, if the user configured one. When set and the URL is a
     ///   `meet.google.com` link, `?authuser=N` is applied so the meeting opens
@@ -34,6 +70,20 @@ enum MeetingURLOpener {
                 NSWorkspace.shared.open(deepLink)
                 return
             }
+        }
+
+        if target.host?.contains("meet.google.com") == true,
+           UserDefaults.standard.bool(forKey: AppSettings.openMeetInChromeAppKey),
+           let meetApp = chromeMeetAppURL {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.open([target], withApplicationAt: meetApp, configuration: configuration) { _, error in
+                // The shim can fail to launch (Chrome removed but the shim
+                // left behind). Don't lose the join: use the default browser.
+                guard error != nil else { return }
+                Task { @MainActor in NSWorkspace.shared.open(target) }
+            }
+            return
         }
 
         NSWorkspace.shared.open(target)
