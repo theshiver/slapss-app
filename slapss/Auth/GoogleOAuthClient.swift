@@ -54,6 +54,8 @@ final class GoogleOAuthClient: NSObject {
 
     private var tokens: Tokens?
     private var session: ASWebAuthenticationSession?
+    private var inFlightRefreshTask: Task<String, Error>?
+    private var authGeneration: UInt64 = 0
 
     private let keychainService = "com.cancetin.slapss.google"
     private let keychainAccount = "tokens"
@@ -69,9 +71,13 @@ final class GoogleOAuthClient: NSObject {
 
     var isConfigured: Bool { !GoogleOAuthConfig.isPlaceholder }
     var isSignedIn: Bool { tokens != nil }
+    var currentAccessToken: String? { tokens?.accessToken }
 
     func signIn() async throws {
         guard isConfigured else { throw SignInError.notConfigured }
+        authGeneration &+= 1
+        inFlightRefreshTask?.cancel()
+        inFlightRefreshTask = nil
 
         let codeVerifier = Self.generateCodeVerifier()
         let codeChallenge = Self.computeCodeChallenge(verifier: codeVerifier)
@@ -105,6 +111,10 @@ final class GoogleOAuthClient: NSObject {
     }
 
     func signOut() async {
+        authGeneration &+= 1
+        inFlightRefreshTask?.cancel()
+        inFlightRefreshTask = nil
+
         let tokenToRevoke = tokens?.refreshToken ?? tokens?.accessToken
         try? deleteTokens()
         try? deleteEmail()
@@ -121,18 +131,43 @@ final class GoogleOAuthClient: NSObject {
         }
     }
 
-    func acquireTokenSilently(forceRefresh: Bool = false) async throws -> String {
+    func acquireTokenSilently(forceRefresh: Bool = false, failedToken: String? = nil) async throws -> String {
         guard let cached = tokens else { throw SignInError.noRefreshToken }
+
+        if let failedToken,
+           cached.accessToken != failedToken,
+           cached.expiresAt > Date().addingTimeInterval(60) {
+            return cached.accessToken
+        }
 
         if !forceRefresh, cached.expiresAt > Date().addingTimeInterval(60) {
             return cached.accessToken
         }
 
+        if let existingTask = inFlightRefreshTask {
+            return try await existingTask.value
+        }
+
         guard let refreshToken = cached.refreshToken else { throw SignInError.noRefreshToken }
-        let refreshed = try await refreshTokens(refreshToken: refreshToken)
-        try saveTokens(refreshed)
-        self.tokens = refreshed
-        return refreshed.accessToken
+        let generation = authGeneration
+        let task = Task<String, Error> { @MainActor [weak self] in
+            guard let self else { throw SignInError.noRefreshToken }
+            defer {
+                if self.authGeneration == generation {
+                    self.inFlightRefreshTask = nil
+                }
+            }
+            let refreshed = try await self.refreshTokens(refreshToken: refreshToken)
+            try Task.checkCancellation()
+            guard self.authGeneration == generation, self.tokens != nil else {
+                throw SignInError.noRefreshToken
+            }
+            try self.saveTokens(refreshed)
+            self.tokens = refreshed
+            return refreshed.accessToken
+        }
+        inFlightRefreshTask = task
+        return try await task.value
     }
 
     static func classify(_ error: Error) -> SignInError {

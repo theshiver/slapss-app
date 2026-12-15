@@ -21,6 +21,15 @@ final class GoogleSource: ObservableObject {
     private var pollTimer: Timer?
     private var lastFetchedEvents: [MeetingEvent] = []
 
+    private static let maxConcurrentCalendarRequests = 4
+
+    private enum CalendarFetchResult {
+        case events([MeetingEvent])
+        case fallback(calendarID: String)
+        case fatalAuthError(String)
+        case cancelled
+    }
+
     init() {
         self.client = GoogleOAuthClient()
         let config = URLSessionConfiguration.default
@@ -98,7 +107,10 @@ final class GoogleSource: ObservableObject {
             var http = response as? HTTPURLResponse
 
             if http?.statusCode == 401 {
-                let refreshedToken = try await client.acquireTokenSilently(forceRefresh: true)
+                let refreshedToken = try await client.acquireTokenSilently(
+                    forceRefresh: true,
+                    failedToken: token
+                )
                 req = authedRequest(url: url, token: refreshedToken)
                 (data, response) = try await urlSession.data(for: req)
                 http = response as? HTTPURLResponse
@@ -152,7 +164,7 @@ final class GoogleSource: ObservableObject {
             return []
         }
 
-        var token: String
+        let token: String
         do {
             token = try await client.acquireTokenSilently()
         } catch let error as GoogleOAuthClient.SignInError {
@@ -174,59 +186,132 @@ final class GoogleSource: ObservableObject {
         let startStr = Self.iso8601UTC.string(from: queryStart)
         let endStr = Self.iso8601UTC.string(from: end)
 
+        let cachedByCalendarID = Dictionary(grouping: lastFetchedEvents, by: \.calendarID)
         var all: [MeetingEvent] = []
-        var didForceRefresh = false
+        var fatalErrorMessage: String?
 
-        for cal in calendars {
-            guard let url = eventsURL(calendarID: cal.id, timeMin: startStr, timeMax: endStr) else {
-                continue
+        await withTaskGroup(of: CalendarFetchResult.self) { group in
+            var iterator = calendars.makeIterator()
+            let initialBatch = min(Self.maxConcurrentCalendarRequests, calendars.count)
+
+            for _ in 0..<initialBatch {
+                guard !Task.isCancelled, let cal = iterator.next() else { break }
+                let requestToken = client.currentAccessToken ?? token
+                group.addTask { @MainActor in
+                    await self.fetchCalendarEvents(
+                        cal,
+                        initialToken: requestToken,
+                        startStr: startStr,
+                        endStr: endStr
+                    )
+                }
             }
-            do {
-                var req = authedRequest(url: url, token: token)
-                var (data, response) = try await urlSession.data(for: req)
-                var http = response as? HTTPURLResponse
 
-                if http?.statusCode == 401 && !didForceRefresh {
-                    didForceRefresh = true
-                    token = try await client.acquireTokenSilently(forceRefresh: true)
-                    req = authedRequest(url: url, token: token)
-                    (data, response) = try await urlSession.data(for: req)
-                    http = response as? HTTPURLResponse
+            while let result = await group.next() {
+                switch result {
+                case .events(let events):
+                    all.append(contentsOf: events)
+                case .fallback(let calendarID):
+                    all.append(contentsOf: cachedByCalendarID[calendarID] ?? [])
+                case .fatalAuthError(let message):
+                    if fatalErrorMessage == nil {
+                        fatalErrorMessage = message
+                    }
+                    group.cancelAll()
+                case .cancelled:
+                    break
                 }
 
-                if http?.statusCode == 401 {
-                    state = .error("Google access expired or was revoked. Please sign in again.")
-                    lastFetchedEvents = []
-                    return []
+                if fatalErrorMessage == nil, !Task.isCancelled, let nextCal = iterator.next() {
+                    let requestToken = client.currentAccessToken ?? token
+                    group.addTask { @MainActor in
+                        await self.fetchCalendarEvents(
+                            nextCal,
+                            initialToken: requestToken,
+                            startStr: startStr,
+                            endStr: endStr
+                        )
+                    }
                 }
-
-                guard let http, http.statusCode == 200 else {
-                    all.append(contentsOf: lastFetchedEvents.filter { $0.calendarID == cal.id })
-                    continue
-                }
-
-                let decoded = try JSONDecoder().decode(GoogleTypes.EventListResponse.self, from: data)
-                let events = (decoded.items ?? [])
-                    .filter { $0.status != "cancelled" && $0.start?.dateTime != nil && $0.end?.dateTime != nil }
-                    .compactMap { toMeetingEvent($0, calendar: cal) }
-                all.append(contentsOf: events)
-            } catch let error as GoogleOAuthClient.SignInError {
-                switch error {
-                case .noRefreshToken, .refreshTokenRevoked:
-                    state = .error(error.localizedDescription)
-                    lastFetchedEvents = []
-                    return []
-                default:
-                    all.append(contentsOf: lastFetchedEvents.filter { $0.calendarID == cal.id })
-                }
-            } catch {
-                all.append(contentsOf: lastFetchedEvents.filter { $0.calendarID == cal.id })
             }
         }
 
-        let sorted = all.sorted { $0.startDate < $1.startDate }
+        if let fatalErrorMessage {
+            if case .signedIn = state {
+                state = .error(fatalErrorMessage)
+            }
+            lastFetchedEvents = []
+            return []
+        }
+
+        if Task.isCancelled {
+            return []
+        }
+
+        let sorted = all.sorted { lhs, rhs in
+            if lhs.startDate != rhs.startDate {
+                return lhs.startDate < rhs.startDate
+            }
+            return lhs.id < rhs.id
+        }
         lastFetchedEvents = sorted
         return sorted
+    }
+
+    private func fetchCalendarEvents(
+        _ cal: GoogleTypes.CalendarListEntry,
+        initialToken: String,
+        startStr: String,
+        endStr: String
+    ) async -> CalendarFetchResult {
+        guard let url = eventsURL(calendarID: cal.id, timeMin: startStr, timeMax: endStr) else {
+            return .events([])
+        }
+        if Task.isCancelled {
+            return .cancelled
+        }
+        do {
+            var req = authedRequest(url: url, token: initialToken)
+            var (data, response) = try await urlSession.data(for: req)
+            var http = response as? HTTPURLResponse
+
+            if http?.statusCode == 401 {
+                let refreshedToken = try await client.acquireTokenSilently(
+                    forceRefresh: true,
+                    failedToken: initialToken
+                )
+                req = authedRequest(url: url, token: refreshedToken)
+                (data, response) = try await urlSession.data(for: req)
+                http = response as? HTTPURLResponse
+            }
+
+            if http?.statusCode == 401 {
+                return .fatalAuthError("Google access expired or was revoked. Please sign in again.")
+            }
+
+            guard let http, http.statusCode == 200 else {
+                return .fallback(calendarID: cal.id)
+            }
+
+            let decoded = try JSONDecoder().decode(GoogleTypes.EventListResponse.self, from: data)
+            let events = (decoded.items ?? [])
+                .filter { $0.status != "cancelled" && $0.start?.dateTime != nil && $0.end?.dateTime != nil }
+                .compactMap { toMeetingEvent($0, calendar: cal) }
+            return .events(events)
+        } catch is CancellationError {
+            return .cancelled
+        } catch let error as URLError where error.code == .cancelled {
+            return .cancelled
+        } catch let error as GoogleOAuthClient.SignInError {
+            switch error {
+            case .noRefreshToken, .refreshTokenRevoked:
+                return .fatalAuthError(error.localizedDescription)
+            default:
+                return .fallback(calendarID: cal.id)
+            }
+        } catch {
+            return .fallback(calendarID: cal.id)
+        }
     }
 
     private func enabledCalendars() -> [GoogleTypes.CalendarListEntry] {

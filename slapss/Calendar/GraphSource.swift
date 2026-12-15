@@ -40,6 +40,8 @@ final class GraphSource: ObservableObject {
     private let urlSession: URLSession
     private var pollTimer: Timer?
 
+    private static let maxConcurrentCalendarRequests = 4
+
     private static let graphBase: URL = {
         guard let url = URL(string: "https://graph.microsoft.com/v1.0") else {
             fatalError("GraphSource: graphBase URL is malformed — compile-time programming error")
@@ -123,22 +125,91 @@ final class GraphSource: ObservableObject {
         let endStr = Self.iso8601UTC.string(from: end)
 
         var all: [MeetingEvent] = []
-        for cal in calendars {
-            guard let url = calendarViewURL(calendarID: cal.id, start: startStr, end: endStr) else { continue }
-            let req = authedRequest(url: url, token: token)
-            do {
-                let (data, _) = try await urlSession.data(for: req)
-                let response = try JSONDecoder().decode(GraphTypes.EventListResponse.self, from: data)
-                all.append(contentsOf: response.value
-                    .filter { $0.isCancelled != true && $0.isAllDay != true }
-                    .compactMap { event in toMeetingEvent(event, calendar: cal) }
-                )
-            } catch {
-                // Skip this calendar on error — don't fail the whole sync.
-                continue
+        await withTaskGroup(of: [MeetingEvent].self) { group in
+            var iterator = calendars.makeIterator()
+            let initialBatch = min(Self.maxConcurrentCalendarRequests, calendars.count)
+
+            for _ in 0..<initialBatch {
+                guard !Task.isCancelled, let cal = iterator.next() else { break }
+                let requestToken = msal.currentAccessToken ?? token
+                group.addTask { @MainActor in
+                    await self.fetchCalendarEvents(
+                        cal,
+                        initialToken: requestToken,
+                        startStr: startStr,
+                        endStr: endStr
+                    )
+                }
+            }
+
+            while let events = await group.next() {
+                all.append(contentsOf: events)
+
+                if !Task.isCancelled, let nextCal = iterator.next() {
+                    let requestToken = msal.currentAccessToken ?? token
+                    group.addTask { @MainActor in
+                        await self.fetchCalendarEvents(
+                            nextCal,
+                            initialToken: requestToken,
+                            startStr: startStr,
+                            endStr: endStr
+                        )
+                    }
+                }
             }
         }
-        return all.sorted { $0.startDate < $1.startDate }
+
+        if Task.isCancelled {
+            return []
+        }
+
+        return all.sorted { lhs, rhs in
+            if lhs.startDate != rhs.startDate {
+                return lhs.startDate < rhs.startDate
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private func fetchCalendarEvents(
+        _ cal: GraphTypes.Calendar,
+        initialToken: String,
+        startStr: String,
+        endStr: String
+    ) async -> [MeetingEvent] {
+        guard let url = calendarViewURL(calendarID: cal.id, start: startStr, end: endStr) else {
+            return []
+        }
+        if Task.isCancelled {
+            return []
+        }
+        do {
+            var req = authedRequest(url: url, token: initialToken)
+            var (data, response) = try await urlSession.data(for: req)
+            var http = response as? HTTPURLResponse
+
+            if http?.statusCode == 401 {
+                let refreshedToken = try await msal.acquireTokenSilently(
+                    forceRefresh: true,
+                    failedToken: initialToken
+                )
+                req = authedRequest(url: url, token: refreshedToken)
+                (data, response) = try await urlSession.data(for: req)
+                http = response as? HTTPURLResponse
+            }
+
+            guard let http, http.statusCode == 200 else {
+                return []
+            }
+
+            let decoded = try JSONDecoder().decode(GraphTypes.EventListResponse.self, from: data)
+            return decoded.value
+                .filter { $0.isCancelled != true && $0.isAllDay != true }
+                .compactMap { event in toMeetingEvent(event, calendar: cal) }
+        } catch {
+            // Skip this calendar on error — don't fail the whole sync.
+            return []
+        }
     }
 
     // MARK: - Internals
