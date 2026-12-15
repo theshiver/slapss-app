@@ -60,15 +60,17 @@ enum MeetingURLOpener {
     ///   `meet.google.com` link, `?authuser=N` is applied so the meeting opens
     ///   in the matching Google account. Ignored for non-Meet URLs.
     static func open(_ url: URL, authUser: String? = nil) {
-        let target = applyAuthUserIfNeeded(url, authUser: authUser)
-        let urlString = target.absoluteString
+        guard let provider = MeetingProvider.resolve(url) else { return }
+        let target = applyAuthUserIfNeeded(url, provider: provider, authUser: authUser)
 
-        if urlString.contains("teams.microsoft.com") || urlString.contains("teams.live.com") {
-            let deepLinkString = urlString.replacingOccurrences(of: "https://", with: "msteams://")
-            if let deepLink = URL(string: deepLinkString),
-               NSWorkspace.shared.urlForApplication(toOpen: deepLink) != nil {
-                NSWorkspace.shared.open(deepLink)
-                return
+        if provider == .teams || provider == .teamsLive {
+            if var components = URLComponents(url: target, resolvingAgainstBaseURL: false) {
+                components.scheme = "msteams"
+                if let deepLink = components.url,
+                   NSWorkspace.shared.urlForApplication(toOpen: deepLink) != nil {
+                    NSWorkspace.shared.open(deepLink)
+                    return
+                }
             }
         }
 
@@ -105,9 +107,9 @@ enum MeetingURLOpener {
     /// links. Leaves every other URL untouched. Replacing rather than blindly
     /// appending guards against a meeting link that already carries an
     /// `authuser` value.
-    private static func applyAuthUserIfNeeded(_ url: URL, authUser: String?) -> URL {
-        guard let authUser, !authUser.isEmpty,
-              let host = url.host, host.contains("meet.google.com"),
+    private static func applyAuthUserIfNeeded(_ url: URL, provider: MeetingProvider, authUser: String?) -> URL {
+        guard provider == .googleMeet,
+              let authUser, !authUser.isEmpty,
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return url }
 
