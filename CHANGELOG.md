@@ -10,9 +10,9 @@ GitHub Releases are generated from it.
 - **New:** Google Meet links can open in the Google Meet app you installed from Chrome, instead of your default browser. Turn it on in Preferences under Google Meet. It is off by default, and if the app is not installed, links open in your browser as before.
 - **Improved:** If you use several Google or Microsoft 365 calendars, Slapss now updates them at the same time instead of one by one, and downloads only the details it shows.
 - **Improved:** Slapss does less work in the background while the menu bar popover is closed, and while a full-screen alert is on screen.
+- **Improved:** Microsoft 365 stays signed in more reliably.
 - **Fixed:** Turning **Only alert for accepted meetings** on or off now takes effect right away, including for heads-up notifications that were already scheduled.
 - **Fixed:** The **Join** button now appears only for links on the real address of a supported meeting service. A lookalike address in an invitation is ignored.
-- **Fixed:** Microsoft 365 could ask you to sign in again after a routine background renewal. It now keeps your session.
 
 ## v2.4.1 — November 30, 2026
 
