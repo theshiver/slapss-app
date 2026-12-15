@@ -79,6 +79,7 @@ enum DemoMode {
         let personal = MeetingEvent.ColorRGBA(red: 0.30, green: 0.69, blue: 0.40, alpha: 1)
         let team = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Linus Torvalds", "Margaret Hamilton"]
 
+        @MainActor
         func event(_ title: String, _ start: Date, minutes: Double, location: String? = nil,
                    link: String = "", color: MeetingEvent.ColorRGBA = work,
                    calendar: String = "Work", attendees: [String] = []) -> MeetingEvent {
