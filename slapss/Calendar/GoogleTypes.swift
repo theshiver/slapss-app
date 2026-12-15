@@ -1,11 +1,11 @@
 import Foundation
 
-enum GoogleTypes {
-    struct CalendarListResponse: Decodable {
+nonisolated enum GoogleTypes {
+    nonisolated struct CalendarListResponse: Decodable, Sendable {
         let items: [CalendarListEntry]?
     }
 
-    struct CalendarListEntry: Decodable, Identifiable {
+    nonisolated struct CalendarListEntry: Decodable, Identifiable, Sendable {
         let id: String
         let summary: String?
         let summaryOverride: String?
@@ -15,11 +15,11 @@ enum GoogleTypes {
         let accessRole: String?
     }
 
-    struct EventListResponse: Decodable {
+    nonisolated struct EventListResponse: Decodable, Sendable {
         let items: [Event]?
     }
 
-    struct Event: Decodable {
+    nonisolated struct Event: Decodable, Sendable {
         let id: String
         let iCalUID: String?
         let status: String?
@@ -34,28 +34,28 @@ enum GoogleTypes {
         let attendees: [Attendee]?
     }
 
-    struct EventDateTime: Decodable {
+    nonisolated struct EventDateTime: Decodable, Sendable {
         let dateTime: String?
         let date: String?
         let timeZone: String?
     }
 
-    struct ConferenceData: Decodable {
+    nonisolated struct ConferenceData: Decodable, Sendable {
         let entryPoints: [EntryPoint]?
     }
 
-    struct EntryPoint: Decodable {
+    nonisolated struct EntryPoint: Decodable, Sendable {
         let entryPointType: String?
         let uri: String?
     }
 
-    struct Attendee: Decodable {
+    nonisolated struct Attendee: Decodable, Sendable {
         let email: String?
         let displayName: String?
         let responseStatus: String?
         let isSelf: Bool?
 
-        enum CodingKeys: String, CodingKey {
+        nonisolated enum CodingKeys: String, CodingKey {
             case email
             case displayName
             case responseStatus

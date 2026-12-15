@@ -124,11 +124,11 @@ final class GraphSource: ObservableObject {
 
         var all: [MeetingEvent] = []
         for cal in calendars {
-            guard let url = calendarViewURL(calendarID: cal.id, start: startStr, end: endStr) else { continue }
+            guard let url = Self.calendarViewURL(calendarID: cal.id, start: startStr, end: endStr) else { continue }
             let req = authedRequest(url: url, token: token)
             do {
                 let (data, _) = try await urlSession.data(for: req)
-                let response = try JSONDecoder().decode(GraphTypes.EventListResponse.self, from: data)
+                let response = try await Self.decodeOffMainActor(GraphTypes.EventListResponse.self, from: data)
                 all.append(contentsOf: response.value
                     .filter { $0.isCancelled != true && $0.isAllDay != true }
                     .compactMap { event in toMeetingEvent(event, calendar: cal) }
@@ -145,11 +145,11 @@ final class GraphSource: ObservableObject {
 
     private func refreshCalendarList() async {
         guard let token = try? await msal.acquireTokenSilently() else { return }
-        let url = Self.graphBase.appendingPathComponent("me/calendars")
+        guard let url = Self.calendarListURL() else { return }
         let req = authedRequest(url: url, token: token)
         do {
             let (data, _) = try await urlSession.data(for: req)
-            let response = try JSONDecoder().decode(GraphTypes.CalendarListResponse.self, from: data)
+            let response = try await Self.decodeOffMainActor(GraphTypes.CalendarListResponse.self, from: data)
             availableCalendars = response.value
         } catch {
             // Surface but don't blow up the sign-in flow.
@@ -163,7 +163,18 @@ final class GraphSource: ObservableObject {
             : availableCalendars.filter { enabledCalendarIDs.contains($0.id) }
     }
 
-    private func calendarViewURL(calendarID: String, start: String, end: String) -> URL? {
+    static let calendarListSelect = "id,name,hexColor,isDefaultCalendar"
+
+    static func calendarListURL() -> URL? {
+        var components = URLComponents(url: Self.graphBase.appendingPathComponent("me/calendars"),
+                                       resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "$select", value: calendarListSelect),
+        ]
+        return components?.url
+    }
+
+    static func calendarViewURL(calendarID: String, start: String, end: String) -> URL? {
         var components = URLComponents(url: Self.graphBase.appendingPathComponent("me/calendars/\(calendarID)/calendarView"),
                                        resolvingAgainstBaseURL: false)
         components?.queryItems = [
@@ -174,6 +185,15 @@ final class GraphSource: ObservableObject {
             URLQueryItem(name: "$orderby", value: "start/dateTime"),
         ]
         return components?.url
+    }
+
+    nonisolated static func decodeOffMainActor<T: Decodable & Sendable>(
+        _ type: T.Type,
+        from data: Data
+    ) async throws -> T {
+        try await Task.detached(priority: .utility) {
+            try JSONDecoder().decode(type, from: data)
+        }.value
     }
 
     private func authedRequest(url: URL, token: String) -> URLRequest {

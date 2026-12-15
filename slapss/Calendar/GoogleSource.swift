@@ -90,7 +90,7 @@ final class GoogleSource: ObservableObject {
             return
         }
 
-        guard let url = URL(string: "https://www.googleapis.com/calendar/v3/users/me/calendarList") else { return }
+        guard let url = Self.calendarListURL() else { return }
 
         do {
             var req = authedRequest(url: url, token: token)
@@ -118,7 +118,7 @@ final class GoogleSource: ObservableObject {
                 return
             }
 
-            let decoded = try JSONDecoder().decode(GoogleTypes.CalendarListResponse.self, from: data)
+            let decoded = try await Self.decodeOffMainActor(GoogleTypes.CalendarListResponse.self, from: data)
             availableCalendars = (decoded.items ?? []).sorted { lhs, rhs in
                 let lhsPrimary = lhs.primary == true
                 let rhsPrimary = rhs.primary == true
@@ -178,7 +178,7 @@ final class GoogleSource: ObservableObject {
         var didForceRefresh = false
 
         for cal in calendars {
-            guard let url = eventsURL(calendarID: cal.id, timeMin: startStr, timeMax: endStr) else {
+            guard let url = Self.eventsURL(calendarID: cal.id, timeMin: startStr, timeMax: endStr) else {
                 continue
             }
             do {
@@ -205,7 +205,7 @@ final class GoogleSource: ObservableObject {
                     continue
                 }
 
-                let decoded = try JSONDecoder().decode(GoogleTypes.EventListResponse.self, from: data)
+                let decoded = try await Self.decodeOffMainActor(GoogleTypes.EventListResponse.self, from: data)
                 let events = (decoded.items ?? [])
                     .filter { $0.status != "cancelled" && $0.start?.dateTime != nil && $0.end?.dateTime != nil }
                     .compactMap { toMeetingEvent($0, calendar: cal) }
@@ -235,7 +235,21 @@ final class GoogleSource: ObservableObject {
             : availableCalendars.filter { enabledCalendarIDs.contains($0.id) }
     }
 
-    private func eventsURL(calendarID: String, timeMin: String, timeMax: String) -> URL? {
+    static let calendarListFields = "items(id,summary,summaryOverride,backgroundColor,primary)"
+    static let eventsFields = "items(id,iCalUID,status,summary,description,location,htmlLink,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),start(dateTime),end(dateTime),attendees(email,displayName,responseStatus,self))"
+
+    static func calendarListURL() -> URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "www.googleapis.com"
+        components.path = "/calendar/v3/users/me/calendarList"
+        components.queryItems = [
+            URLQueryItem(name: "fields", value: calendarListFields),
+        ]
+        return components.url
+    }
+
+    static func eventsURL(calendarID: String, timeMin: String, timeMax: String) -> URL? {
         // Google calendar IDs often include #, +, / or @ and must encode as a single path segment.
         let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         guard let encodedID = calendarID.addingPercentEncoding(withAllowedCharacters: unreserved) else {
@@ -252,8 +266,18 @@ final class GoogleSource: ObservableObject {
             URLQueryItem(name: "orderBy", value: "startTime"),
             URLQueryItem(name: "showDeleted", value: "false"),
             URLQueryItem(name: "maxResults", value: "100"),
+            URLQueryItem(name: "fields", value: eventsFields),
         ]
         return components.url
+    }
+
+    nonisolated static func decodeOffMainActor<T: Decodable & Sendable>(
+        _ type: T.Type,
+        from data: Data
+    ) async throws -> T {
+        try await Task.detached(priority: .utility) {
+            try JSONDecoder().decode(type, from: data)
+        }.value
     }
 
     private func authedRequest(url: URL, token: String) -> URLRequest {
