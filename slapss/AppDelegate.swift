@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         StatusMenuController.shared.setup()
 
         #if DEBUG
+        EventKitConcurrencyTests.runIfRequested()
         DemoMode.startIfRequested()
         #endif
     }

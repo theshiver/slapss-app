@@ -3,12 +3,11 @@
 //  slapss
 //
 //  Single source of truth for upcoming meetings. Merges EventKit + Microsoft
-//  Graph into a unified, sorted stream. Sources publish change notifications
-//  via `onChange`, which triggers a re-fetch.
+//  Graph + Google Calendar into a unified, sorted stream. Sources publish
+//  change notifications via `onChange`, which triggers a re-fetch.
 //
 
 import Combine
-import EventKit
 import Foundation
 
 @MainActor
@@ -33,7 +32,7 @@ final class CalendarAggregator: ObservableObject {
     /// the popover's "Earlier today" section. Excluded from the scheduler's
     /// view so it never tries to fire alerts for past events.
     @Published private(set) var pastMeetingsToday: [MeetingEvent] = []
-    @Published private(set) var availableEventKitCalendars: [EKCalendar] = []
+    @Published private(set) var availableEventKitCalendars: [EventKitCalendar] = []
     /// Whether a Microsoft 365 / Exchange account is currently signed in.
     ///
     /// `GraphSource` is a nested ObservableObject, and SwiftUI does not
@@ -49,28 +48,24 @@ final class CalendarAggregator: ObservableObject {
         (appleCalendarEnabled && permissionState == .granted) || isGraphSignedIn || isGoogleSignedIn
     }
 
-    private struct EventKitCalendarFingerprint: Equatable {
-        let identifier: String
-        let title: String
-        let sourceIdentifier: String
-        let sourceTitle: String
-        let colorComponents: [CGFloat]
-    }
-
-    private let eventKit = EventKitSource()
+    private let eventKit: EventKitSource
+    private let graphFetcherOverride: (@MainActor (TimeInterval) async -> [MeetingEvent])?
+    private let googleFetcherOverride: (@MainActor (TimeInterval) async -> [MeetingEvent])?
     let graph = GraphSource()
     let google = GoogleSource()
 
     private var refreshTimer: Timer?
-    private var eventKitCalendarFingerprint: [EventKitCalendarFingerprint] = []
     /// Latest in-flight refresh task — cancelled when a new one starts so they
     /// don't race.
     private var refreshTask: Task<Void, Never>?
     /// Latest in-flight fast-path (EventKit-only) task — cancelled when a new
-    /// one starts. Without tracking this, a 30s poll that takes > 30s to
-    /// complete would accumulate concurrent tasks, each triggering a full
-    /// Combine cascade when it eventually finished.
+    /// tick arrives. Overlapping ticks while an EventKit XPC call is in flight
+    /// coalesce via `hasPendingEventKitPoll` so slow (>30s) queries never build
+    /// an unbounded backlog of queued tasks.
     private var refreshEventKitTask: Task<Void, Never>?
+    private var hasPendingEventKitPoll = false
+    /// Latest in-flight Settings/activation source check task.
+    private var refreshSourcesTask: Task<Void, Never>?
     /// Coalesces rapid-fire change notifications. EKEventStoreChanged can fire
     /// many times in quick succession during an iCloud/Exchange sync — without
     /// this we'd kick off a fresh EventKit query + Graph HTTP fetch on every
@@ -82,8 +77,16 @@ final class CalendarAggregator: ObservableObject {
     /// nothing had changed.
     private var didStart = false
 
-    init() {
-        eventKit.onChange = { [weak self] in
+    init(
+        eventKit: EventKitSource = EventKitSource(),
+        graphFetcher: (@MainActor (TimeInterval) async -> [MeetingEvent])? = nil,
+        googleFetcher: (@MainActor (TimeInterval) async -> [MeetingEvent])? = nil
+    ) {
+        self.eventKit = eventKit
+        self.graphFetcherOverride = graphFetcher
+        self.googleFetcherOverride = googleFetcher
+
+        self.eventKit.onChange = { [weak self] in
             self?.refresh()
         }
         graph.onChange = { [weak self] in
@@ -116,6 +119,7 @@ final class CalendarAggregator: ObservableObject {
         refreshDebounce?.invalidate()
         refreshTask?.cancel()
         refreshEventKitTask?.cancel()
+        refreshSourcesTask?.cancel()
     }
 
     /// Called when the menu bar UI first appears. Idempotent — repeated calls
@@ -126,7 +130,7 @@ final class CalendarAggregator: ObservableObject {
     /// filters default to empty (= all calendars) on every launch, so the app
     /// would alert on every calendar until the user re-toggled a checkbox —
     /// even though the saved selection (and the Settings checkboxes) were
-    /// correct. See `EventKitSource.fetchTodayAndAhead` where empty means all.
+    /// correct. See `EventKitWorker.fetchPollSnapshot` where empty means all.
     func start(
         enabledEventKitCalendars: Set<String> = [],
         enabledGraphCalendars: Set<String> = [],
@@ -148,18 +152,23 @@ final class CalendarAggregator: ObservableObject {
         google.enabledCalendarIDs = enabledGoogleCalendars
         self.appleCalendarEnabled = appleCalendarEnabled
         self.remindersEnabled = remindersEnabled
-        setPermissionStateIfChanged(mapAccessState(eventKit.accessState))
-        setReminderPermissionStateIfChanged(mapAccessState(eventKit.reminderAccessState))
+
+        let states = await eventKit.authorizationStates()
+        setPermissionStateIfChanged(mapAccessState(states.event))
+        setReminderPermissionStateIfChanged(mapAccessState(states.reminder))
+
         // If access was granted in a previous session, `requestAccess()` is
         // never called this run — so the `EKEventStoreChanged` observer was
         // never wired up. Make sure it is, otherwise live updates (added
         // calendars, new reminders) only show up via the 30s safety-net poll.
         if (appleCalendarEnabled && permissionState == .granted) || reminderPermissionState == .granted {
-            eventKit.ensureChangeObserver()
+            await eventKit.ensureChangeObserver()
         }
         if permissionState == .granted {
-            syncEventKitCalendarCatalog()
-            if appleCalendarEnabled {
+            if let snapshot = await eventKit.fetchPollSnapshot(horizon: 24 * 3600, includeEvents: false) {
+                applyEventKitSnapshotMetadata(snapshot)
+            }
+            if appleCalendarEnabled && permissionState == .granted {
                 startRefreshTimer()
             }
         }
@@ -172,8 +181,10 @@ final class CalendarAggregator: ObservableObject {
         let state = await eventKit.requestAccess()
         setPermissionStateIfChanged(mapAccessState(state))
         if permissionState == .granted {
-            syncEventKitCalendarCatalog()
-            if appleCalendarEnabled {
+            if let snapshot = await eventKit.fetchPollSnapshot(horizon: 24 * 3600, includeEvents: false) {
+                applyEventKitSnapshotMetadata(snapshot)
+            }
+            if appleCalendarEnabled && permissionState == .granted {
                 refresh()
                 startRefreshTimer()
             }
@@ -204,41 +215,42 @@ final class CalendarAggregator: ObservableObject {
         if reminderPermissionState != state { reminderPermissionState = state }
     }
 
-    /// Re-checks EventKit authorization and its calendar catalog. Settings
-    /// calls this when it appears and whenever the app becomes active again,
-    /// covering account and permission changes made in System Settings while
-    /// Slapss stays open.
+    /// Re-checks EventKit authorization and its calendar catalog off `@MainActor`.
+    /// Settings calls this when it appears and whenever the app becomes active
+    /// again, covering account and permission changes made in System Settings
+    /// while Slapss stays open.
     func refreshSourcesIfNecessary() {
-        let wasGranted = permissionState == .granted
-        syncEventKitStateAndCatalog()
+        refreshSourcesTask?.cancel()
+        refreshSourcesTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let wasGranted = self.permissionState == .granted
+            guard let snapshot = await self.eventKit.fetchPollSnapshot(
+                horizon: 24 * 3600,
+                includeEvents: false
+            ) else { return }
+            guard !Task.isCancelled else { return }
 
-        if permissionState == .granted && appleCalendarEnabled {
-            eventKit.ensureChangeObserver()
-            if refreshTimer == nil {
-                startRefreshTimer()
+            self.applyEventKitSnapshotMetadata(snapshot)
+
+            if self.permissionState == .granted && self.appleCalendarEnabled {
+                await self.eventKit.ensureChangeObserver()
+                guard !Task.isCancelled else { return }
+                if self.refreshTimer == nil {
+                    self.startRefreshTimer()
+                }
+                self.refresh()
+            } else if wasGranted {
+                self.stopRefreshTimer()
+                self.refresh()
             }
-            refresh()
-        } else if wasGranted {
-            stopRefreshTimer()
-            refresh()
         }
     }
 
-    /// Same dedup discipline as `setPermissionStateIfChanged`. EKCalendar is
-    /// a reference type and can mutate in place, so compare against a cached
-    /// value fingerprint rather than the previously published objects.
-    private func setAvailableCalendarsIfChanged(_ calendars: [EKCalendar]) {
-        let fingerprint = calendars.map {
-            EventKitCalendarFingerprint(
-                identifier: $0.calendarIdentifier,
-                title: $0.title,
-                sourceIdentifier: $0.source.sourceIdentifier,
-                sourceTitle: $0.source.title,
-                colorComponents: $0.cgColor.components ?? []
-            )
-        }
-        if eventKitCalendarFingerprint != fingerprint {
-            eventKitCalendarFingerprint = fingerprint
+    /// Same dedup discipline as `setPermissionStateIfChanged`. Because
+    /// `EventKitCalendar` is an immutable `Equatable` value struct, we can
+    /// compare snapshots directly without a separate fingerprint cache.
+    private func setAvailableCalendarsIfChanged(_ calendars: [EventKitCalendar]) {
+        if availableEventKitCalendars != calendars {
             availableEventKitCalendars = calendars
         }
     }
@@ -271,7 +283,9 @@ final class CalendarAggregator: ObservableObject {
     func setAppleCalendarEnabled(_ enabled: Bool) {
         appleCalendarEnabled = enabled
         if enabled && permissionState == .granted {
-            eventKit.ensureChangeObserver()
+            Task { @MainActor [weak self] in
+                await self?.eventKit.ensureChangeObserver()
+            }
             if refreshTimer == nil {
                 startRefreshTimer()
             }
@@ -281,16 +295,21 @@ final class CalendarAggregator: ObservableObject {
         refresh()
     }
 
-    /// Marks an EKReminder as complete. Delegates to EventKitSource; the
-    /// resulting EKEventStoreChanged notification will trigger a refresh
-    /// automatically, so no explicit re-fetch is needed here.
+    /// Marks an EKReminder as complete off `@MainActor`. Delegates to
+    /// `EventKitSource` asynchronously so callers (popover, alert overlay) can
+    /// update/dismiss immediately without waiting for `EKEventStore.save(_:commit:)`.
+    /// The resulting `EKEventStoreChanged` notification triggers a refresh
+    /// automatically.
     func completeReminder(meetingEventID: String) {
-        do {
-            try eventKit.completeReminder(meetingEventID: meetingEventID)
-        } catch {
-            // Silently ignore — the reminder stays in the list until the
-            // next poll catches the updated state. Not worth surfacing a UI
-            // error for a simple mark-complete operation.
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.eventKit.completeReminder(meetingEventID: meetingEventID)
+            } catch {
+                // Silently ignore — the reminder stays in the list until the
+                // next poll catches the updated state. Not worth surfacing a UI
+                // error for a simple mark-complete operation.
+            }
         }
     }
 
@@ -308,8 +327,9 @@ final class CalendarAggregator: ObservableObject {
         }
     }
 
-    /// Full refresh — re-fetches EventKit AND Graph. Called on permission
-    /// changes, source change notifications, and explicit user actions.
+    /// Full refresh — re-fetches EventKit, Microsoft Graph, Google Calendar,
+    /// and Reminders concurrently with `async let`. Called on permission changes,
+    /// source change notifications, and explicit user actions.
     /// Skips publishing if the merged lists are identical to what's already
     /// published; downstream observers (notably AlertScheduler) treat any
     /// emission as "everything changed" and do expensive work on each one.
@@ -317,26 +337,47 @@ final class CalendarAggregator: ObservableObject {
         #if DEBUG
         if DemoMode.isDataActive { publishSplit(merged: DemoMode.meetings); return }
         #endif
-        syncEventKitStateAndCatalog()
+
+        // A full refresh supersedes any in-flight or coalesced 30s EventKit poll.
+        hasPendingEventKitPoll = false
+        refreshEventKitTask?.cancel()
 
         // Cancel any in-flight refresh so they don't trample each other.
         refreshTask?.cancel()
         refreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let ek = (self.appleCalendarEnabled && self.permissionState == .granted)
-                ? self.eventKit.fetchTodayAndAhead(horizon: 24 * 3600)
+            let includeEventKitEvents = self.appleCalendarEnabled
+            let fetchReminders = self.remindersEnabled
+
+            async let ekSnapshotFetch = self.eventKit.fetchPollSnapshot(
+                horizon: 24 * 3600,
+                includeEvents: includeEventKitEvents
+            )
+            async let graphFetch = self.fetchGraphEvents(horizon: 24 * 3600)
+            async let googleFetch = self.fetchGoogleEvents(horizon: 24 * 3600)
+            async let remindersFetch: [MeetingEvent] = fetchReminders
+                ? self.eventKit.fetchTodayReminders()
                 : []
+
+            let (ekSnapshot, graphEvents, googleEvents, reminders) = await (
+                ekSnapshotFetch,
+                graphFetch,
+                googleFetch,
+                remindersFetch
+            )
             guard !Task.isCancelled else { return }
-            async let graphFetch = self.graph.fetchTodayAndAhead(horizon: 24 * 3600)
-            async let googleFetch = self.google.fetchTodayAndAhead(horizon: 24 * 3600)
-            let (graphEvents, googleEvents) = await (graphFetch, googleFetch)
-            guard !Task.isCancelled else { return }
-            let reminders = self.remindersEnabled && self.reminderPermissionState == .granted
-                ? await self.eventKit.fetchTodayReminders()
+
+            if let ekSnapshot {
+                self.applyEventKitSnapshotMetadata(ekSnapshot)
+            }
+            let ekEvents = (self.appleCalendarEnabled && self.permissionState == .granted)
+                ? (ekSnapshot?.events ?? [])
                 : []
-            guard !Task.isCancelled else { return }
-            let deduped = self.deduplicate(eventKit: ek, graph: graphEvents, google: googleEvents)
-            let merged = (deduped + reminders).sorted { $0.startDate < $1.startDate }
+            let effectiveReminders = (self.remindersEnabled && self.reminderPermissionState == .granted)
+                ? reminders
+                : []
+            let deduped = self.deduplicate(eventKit: ekEvents, graph: graphEvents, google: googleEvents)
+            let merged = (deduped + effectiveReminders).sorted { $0.startDate < $1.startDate }
             self.publishSplit(merged: merged)
         }
     }
@@ -345,25 +386,60 @@ final class CalendarAggregator: ObservableObject {
         #if DEBUG
         if DemoMode.isDataActive { publishSplit(merged: DemoMode.meetings); return }
         #endif
-        let wasGranted = permissionState == .granted
-        syncEventKitStateAndCatalog()
-        guard permissionState == .granted, appleCalendarEnabled else {
+        guard appleCalendarEnabled else {
             stopRefreshTimer()
-            if wasGranted {
-                refresh()
-            }
             return
         }
-        // Cancel any in-flight fast-path task before starting a new one.
-        // Without this, a poll that takes > 30s (e.g. EventKit under sync
-        // pressure) would accumulate concurrent tasks — each triggering a full
-        // Combine cascade when it eventually finished, causing the gradual CPU
-        // increase observed over multi-day uptime.
-        refreshEventKitTask?.cancel()
+        // Cancel any in-flight fast-path task and coalesce overlapping 30s ticks
+        // into at most one follow-up poll. Without coalescing, a poll that
+        // takes > 30s (e.g. EventKit under sync pressure) would accumulate
+        // queued tasks on EventKitWorker and publish stale snapshots out of
+        // order when they eventually finish.
+        if refreshEventKitTask != nil {
+            refreshEventKitTask?.cancel()
+            hasPendingEventKitPoll = true
+            return
+        }
+        startEventKitOnlyTask()
+    }
+
+    private func startEventKitOnlyTask() {
+        guard appleCalendarEnabled else {
+            stopRefreshTimer()
+            return
+        }
+        let wasGranted = permissionState == .granted
+        let fetchReminders = remindersEnabled
         refreshEventKitTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let ek = self.eventKit.fetchTodayAndAhead(horizon: 24 * 3600)
-            guard !Task.isCancelled else { return }
+            defer {
+                self.refreshEventKitTask = nil
+                if self.hasPendingEventKitPoll {
+                    self.hasPendingEventKitPoll = false
+                    self.startEventKitOnlyTask()
+                }
+            }
+
+            async let snapshotFetch = self.eventKit.fetchPollSnapshot(
+                horizon: 24 * 3600,
+                includeEvents: true
+            )
+            async let remindersFetch: [MeetingEvent] = fetchReminders
+                ? self.eventKit.fetchTodayReminders()
+                : []
+
+            let (snapshot, reminders) = await (snapshotFetch, remindersFetch)
+            guard !Task.isCancelled, let snapshot else { return }
+
+            self.applyEventKitSnapshotMetadata(snapshot)
+            guard self.permissionState == .granted, self.appleCalendarEnabled else {
+                self.stopRefreshTimer()
+                if wasGranted {
+                    self.refresh()
+                }
+                return
+            }
+
             let cachedAll = self.upcomingMeetings + self.pastMeetingsToday
             let cachedGraph = cachedAll
                 .filter { $0.source == .graph }
@@ -379,14 +455,33 @@ final class CalendarAggregator: ObservableObject {
                     copy.matchedEventKitIdentifier = nil
                     return copy
                 }
-            let reminders = self.remindersEnabled && self.reminderPermissionState == .granted
-                ? await self.eventKit.fetchTodayReminders()
+            let effectiveReminders = (self.remindersEnabled && self.reminderPermissionState == .granted)
+                ? reminders
                 : []
-            guard !Task.isCancelled else { return }
-            let deduped = self.deduplicate(eventKit: ek, graph: cachedGraph, google: cachedGoogle)
-            let merged = (deduped + reminders).sorted { $0.startDate < $1.startDate }
+            let deduped = self.deduplicate(eventKit: snapshot.events, graph: cachedGraph, google: cachedGoogle)
+            let merged = (deduped + effectiveReminders).sorted { $0.startDate < $1.startDate }
             self.publishSplit(merged: merged)
         }
+    }
+
+    private func fetchGraphEvents(horizon: TimeInterval) async -> [MeetingEvent] {
+        if let graphFetcherOverride {
+            return await graphFetcherOverride(horizon)
+        }
+        return await graph.fetchTodayAndAhead(horizon: horizon)
+    }
+
+    private func fetchGoogleEvents(horizon: TimeInterval) async -> [MeetingEvent] {
+        if let googleFetcherOverride {
+            return await googleFetcherOverride(horizon)
+        }
+        return await google.fetchTodayAndAhead(horizon: horizon)
+    }
+
+    private func applyEventKitSnapshotMetadata(_ snapshot: EventKitPollSnapshot) {
+        setPermissionStateIfChanged(mapAccessState(snapshot.accessState))
+        setReminderPermissionStateIfChanged(mapAccessState(snapshot.reminderAccessState))
+        setAvailableCalendarsIfChanged(snapshot.calendars)
     }
 
     private func deduplicate(
@@ -507,20 +602,8 @@ final class CalendarAggregator: ObservableObject {
     private func stopRefreshTimer() {
         refreshTimer?.invalidate()
         refreshTimer = nil
-    }
-
-    private func syncEventKitStateAndCatalog() {
-        setPermissionStateIfChanged(mapAccessState(eventKit.accessState))
-        setReminderPermissionStateIfChanged(mapAccessState(eventKit.reminderAccessState))
-        syncEventKitCalendarCatalog()
-    }
-
-    private func syncEventKitCalendarCatalog() {
-        if permissionState == .granted {
-            setAvailableCalendarsIfChanged(eventKit.availableCalendars())
-        } else {
-            setAvailableCalendarsIfChanged([])
-        }
+        hasPendingEventKitPoll = false
+        refreshEventKitTask?.cancel()
     }
 
     private func mapAccessState(_ state: EventKitSource.AccessState) -> PermissionState {
@@ -531,4 +614,24 @@ final class CalendarAggregator: ObservableObject {
         case .granted: return .granted
         }
     }
+
+    #if DEBUG
+    func triggerRefreshForTesting() {
+        performRefresh()
+    }
+
+    func triggerEventKitPollForTesting() {
+        refreshEventKitOnly()
+    }
+
+    func waitForRefreshCompletionForTesting() async {
+        await refreshTask?.value
+    }
+
+    func waitForEventKitPollCompletionForTesting() async {
+        while let task = refreshEventKitTask {
+            await task.value
+        }
+    }
+    #endif
 }

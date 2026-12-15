@@ -2,32 +2,70 @@
 //  EventKitSource.swift
 //  slapss
 //
-//  Reads calendar events from the user's macOS Calendar via EventKit. Covers
-//  iCloud, Google (via Calendar.app sync), Exchange-via-CalDAV, and any other
-//  account the user added to Calendar.app.
+//  Reads calendar events and reminders from macOS Calendar/Reminders via
+//  EventKit. All `EKEventStore` ownership, queries, reminder saves, and
+//  `EKEventStoreChanged` observation live inside `EventKitWorker`, a dedicated
+//  Swift actor backed by a custom `DispatchSerialQueue` executor, so blocking
+//  EventKit XPC calls never run on `@MainActor` or starve the Swift cooperative
+//  thread pool.
 //
 
+import CoreGraphics
+import Dispatch
 import EventKit
 import Foundation
 
-@MainActor
-final class EventKitSource {
-    enum AccessState {
-        case notDetermined
-        case denied
-        case restricted
-        case granted
+/// Coordinated result of a single EventKit poll: authorization states, calendar
+/// catalog, and (optionally) filtered events fetched with a single
+/// `store.calendars(for: .event)` query.
+nonisolated struct EventKitPollSnapshot: Sendable {
+    let accessState: EventKitSource.AccessState
+    let reminderAccessState: EventKitSource.AccessState
+    let calendars: [EventKitCalendar]
+    let events: [MeetingEvent]
+}
+
+/// Abstraction over `EventKitWorker` so unit/integration tests can inject a
+/// slow stub without `@unchecked Sendable` wrappers.
+nonisolated protocol EventKitBackend: Sendable {
+    func authorizationStates() async -> (event: EventKitSource.AccessState, reminder: EventKitSource.AccessState)
+    func requestAccess() async -> EventKitSource.AccessState
+    func requestReminderAccess() async -> EventKitSource.AccessState
+    func ensureChangeObserver(onChange: @escaping @Sendable () -> Void) async
+    func fetchPollSnapshot(
+        enabledCalendarIdentifiers: Set<String>,
+        horizon: TimeInterval,
+        includeEvents: Bool
+    ) async -> EventKitPollSnapshot?
+    func fetchTodayReminders() async -> [MeetingEvent]
+    func completeReminder(meetingEventID: String) async throws
+}
+
+/// Dedicated Swift actor owning `EKEventStore` on a custom `DispatchSerialQueue`
+/// executor. Bridges all non-`Sendable` EventKit reference types (`EKCalendar`,
+/// `EKEvent`, `EKReminder`) into immutable `Sendable` value types before
+/// returning across the actor boundary.
+actor EventKitWorker: EventKitBackend {
+    private let executorQueue = DispatchSerialQueue(
+        label: "com.cancetin.slapss.eventkit-worker",
+        qos: .userInitiated
+    )
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor {
+        executorQueue.asUnownedSerialExecutor()
     }
 
-    private let store = EKEventStore()
+    /// Lazily constructed inside the actor so even `EKEventStore()` setup runs
+    /// on `executorQueue` rather than `@MainActor`.
+    private var cachedStore: EKEventStore?
     private var changeObserver: NSObjectProtocol?
 
-    /// Set of EKCalendar identifiers the user opted into. Empty = all.
-    var enabledCalendarIdentifiers: Set<String> = []
-
-    /// Called when the underlying store reports a change so the aggregator
-    /// can re-fetch.
-    var onChange: (() -> Void)?
+    private var store: EKEventStore {
+        if let cachedStore { return cachedStore }
+        let created = EKEventStore()
+        cachedStore = created
+        return created
+    }
 
     deinit {
         if let changeObserver {
@@ -37,32 +75,14 @@ final class EventKitSource {
 
     // MARK: - Permissions
 
-    var accessState: AccessState {
-        switch EKEventStore.authorizationStatus(for: .event) {
-        case .notDetermined: return .notDetermined
-        case .denied: return .denied
-        case .restricted: return .restricted
-        case .fullAccess, .writeOnly, .authorized: return .granted
-        @unknown default: return .denied
-        }
+    func authorizationStates() -> (event: EventKitSource.AccessState, reminder: EventKitSource.AccessState) {
+        (
+            event: Self.currentAccessState(for: .event),
+            reminder: Self.currentAccessState(for: .reminder)
+        )
     }
 
-    /// Reminders use a separate authorization scope. Granting calendar access
-    /// does NOT grant reminder access — they're tracked independently in
-    /// macOS's Privacy & Security settings.
-    var reminderAccessState: AccessState {
-        switch EKEventStore.authorizationStatus(for: .reminder) {
-        case .notDetermined: return .notDetermined
-        case .denied: return .denied
-        case .restricted: return .restricted
-        case .fullAccess, .writeOnly, .authorized: return .granted
-        @unknown default: return .denied
-        }
-    }
-
-    /// Requests full read access. macOS 14+ uses `requestFullAccessToEvents`.
-    /// Falls back to deprecated `requestAccess` for older systems.
-    func requestAccess() async -> AccessState {
+    func requestAccess() async -> EventKitSource.AccessState {
         do {
             if #available(macOS 14.0, *) {
                 _ = try await store.requestFullAccessToEvents()
@@ -73,12 +93,10 @@ final class EventKitSource {
             // Treat any error as denial — user can re-grant in System Settings.
             return .denied
         }
-        startObservingChanges()
-        return accessState
+        return Self.currentAccessState(for: .event)
     }
 
-    /// Companion to `requestAccess()` for the reminders scope.
-    func requestReminderAccess() async -> AccessState {
+    func requestReminderAccess() async -> EventKitSource.AccessState {
         do {
             if #available(macOS 14.0, *) {
                 _ = try await store.requestFullAccessToReminders()
@@ -88,80 +106,106 @@ final class EventKitSource {
         } catch {
             return .denied
         }
-        // Either scope being granted is enough to wire up the change
-        // observer — `EKEventStoreChanged` fires for both event and reminder
-        // mutations once the store is being used.
-        startObservingChanges()
-        return reminderAccessState
+        return Self.currentAccessState(for: .reminder)
     }
 
-    /// Idempotently registers the `EKEventStoreChanged` observer. Safe to
-    /// call from any access path (calendar grant, reminder grant, or
-    /// `CalendarAggregator.start()` for users whose access was granted in a
-    /// prior session and never went through `requestAccess` this run).
-    func ensureChangeObserver() {
-        startObservingChanges()
-    }
-
-    private func startObservingChanges() {
+    func ensureChangeObserver(onChange: @escaping @Sendable () -> Void) {
         guard changeObserver == nil else { return }
-        // queue: .main guarantees the callback runs on the main thread, which
-        // corresponds to the main actor at runtime. Use assumeIsolated to make
-        // that explicit to the type system without spawning a Task.
         changeObserver = NotificationCenter.default.addObserver(
             forName: .EKEventStoreChanged,
             object: store,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.onChange?()
-            }
+            queue: nil
+        ) { _ in
+            onChange()
         }
     }
 
     // MARK: - Fetch
 
-    /// All available calendars. The onboarding/settings UI calls this so the
-    /// user can pick which ones to monitor.
-    func availableCalendars() -> [EKCalendar] {
-        store.calendars(for: .event).sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
-    }
+    /// Returns authorization states, sorted `EventKitCalendar` snapshots, and
+    /// (when `includeEvents` is true) filtered `MeetingEvent` values in one
+    /// coordinated call, invoking `store.calendars(for: .event)` at most once.
+    /// Returns `nil` immediately if the calling task was cancelled while queued.
+    func fetchPollSnapshot(
+        enabledCalendarIdentifiers: Set<String>,
+        horizon: TimeInterval,
+        includeEvents: Bool
+    ) -> EventKitPollSnapshot? {
+        guard !Task.isCancelled else { return nil }
 
-    /// Returns events from start-of-today to `now + horizon`, filtered by
-    /// enabled calendars. Includes already-finished meetings from earlier
-    /// today — the aggregator splits them out for the popover's "Earlier
-    /// today" section. The scheduler still gets the future-only slice via
-    /// `CalendarAggregator.upcomingMeetings`.
-    func fetchTodayAndAhead(horizon: TimeInterval = 24 * 3600) -> [MeetingEvent] {
+        let eventAccess = Self.currentAccessState(for: .event)
+        let reminderAccess = Self.currentAccessState(for: .reminder)
+
+        guard eventAccess == .granted else {
+            return EventKitPollSnapshot(
+                accessState: eventAccess,
+                reminderAccessState: reminderAccess,
+                calendars: [],
+                events: []
+            )
+        }
+
+        let rawCalendars = store.calendars(for: .event)
+        let sortedCalendars = rawCalendars
+            .sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
+            .map(Self.toEventKitCalendar)
+
+        guard includeEvents else {
+            return EventKitPollSnapshot(
+                accessState: eventAccess,
+                reminderAccessState: reminderAccess,
+                calendars: sortedCalendars,
+                events: []
+            )
+        }
+
+        guard !Task.isCancelled else { return nil }
+
         let now = Date()
         let queryStart = Calendar.current.startOfDay(for: now)
         let end = now.addingTimeInterval(horizon)
 
-        let calendars: [EKCalendar]?
+        let filterCalendars: [EKCalendar]?
         if enabledCalendarIdentifiers.isEmpty {
-            calendars = nil // means "all" in EventKit's predicate
+            filterCalendars = nil // means "all" in EventKit's predicate
         } else {
-            calendars = store.calendars(for: .event).filter {
+            let matched = rawCalendars.filter {
                 enabledCalendarIdentifiers.contains($0.calendarIdentifier)
             }
-            if calendars?.isEmpty == true { return [] }
+            if matched.isEmpty {
+                return EventKitPollSnapshot(
+                    accessState: eventAccess,
+                    reminderAccessState: reminderAccess,
+                    calendars: sortedCalendars,
+                    events: []
+                )
+            }
+            filterCalendars = matched
         }
 
-        let predicate = store.predicateForEvents(withStart: queryStart, end: end, calendars: calendars)
-        let raw = store.events(matching: predicate)
+        let predicate = store.predicateForEvents(withStart: queryStart, end: end, calendars: filterCalendars)
+        let rawEvents = store.events(matching: predicate)
 
-        return raw
+        let events = rawEvents
             .filter { !$0.isAllDay }
-            .map(toMeetingEvent)
+            .map(Self.toMeetingEvent)
             .sorted { $0.startDate < $1.startDate }
+
+        return EventKitPollSnapshot(
+            accessState: eventAccess,
+            reminderAccessState: reminderAccess,
+            calendars: sortedCalendars,
+            events: events
+        )
     }
 
     /// Returns today's incomplete reminders that have a due date, mapped to
-    /// the unified `MeetingEvent` type with `kind == .reminder`. Reminders
-    /// without a due date are skipped — without a moment in time we can't
-    /// place them on the popover's chronological timeline.
+    /// `MeetingEvent` inside the EventKit callback so non-`Sendable`
+    /// `EKReminder` objects never cross the continuation or actor boundary.
     func fetchTodayReminders() async -> [MeetingEvent] {
-        guard reminderAccessState == .granted else { return [] }
+        guard !Task.isCancelled else { return [] }
+        guard Self.currentAccessState(for: .reminder) == .granted else { return [] }
+
         let cal = Calendar.current
         let now = Date()
         let dayStart = cal.startOfDay(for: now)
@@ -172,22 +216,22 @@ final class EventKitSource {
             ending: dayEnd,
             calendars: nil
         )
-        let raw: [EKReminder] = await withCheckedContinuation { cont in
+        return await withCheckedContinuation { cont in
             store.fetchReminders(matching: predicate) { reminders in
-                cont.resume(returning: reminders ?? [])
+                let mapped = (reminders ?? [])
+                    .compactMap { Self.toMeetingEvent($0) }
+                    .sorted { $0.startDate < $1.startDate }
+                cont.resume(returning: mapped)
             }
         }
-
-        return raw
-            .compactMap { toMeetingEvent($0) }
-            .sorted { $0.startDate < $1.startDate }
     }
 
     // MARK: - Reminder completion
 
-    /// Marks an EKReminder as completed and saves it to the store. The
-    /// `meetingEventID` must have the `"reminder:"` prefix set by
-    /// `toMeetingEvent(_:EKReminder)`. No-op if the ID can't be resolved.
+    /// Marks an EKReminder as completed and saves it to the store on the
+    /// worker's serial queue. The `meetingEventID` must have the `"reminder:"`
+    /// prefix set by `toMeetingEvent(_:EKReminder)`. No-op if the ID can't be
+    /// resolved.
     func completeReminder(meetingEventID: String) throws {
         let prefix = "reminder:"
         guard meetingEventID.hasPrefix(prefix) else { return }
@@ -197,9 +241,31 @@ final class EventKitSource {
         try store.save(item, commit: true)
     }
 
+    // MARK: - Value conversions
+
+    nonisolated private static func currentAccessState(for entityType: EKEntityType) -> EventKitSource.AccessState {
+        switch EKEventStore.authorizationStatus(for: entityType) {
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .fullAccess, .writeOnly, .authorized: return .granted
+        @unknown default: return .denied
+        }
+    }
+
+    nonisolated private static func toEventKitCalendar(_ calendar: EKCalendar) -> EventKitCalendar {
+        EventKitCalendar(
+            id: calendar.calendarIdentifier,
+            title: calendar.title,
+            sourceIdentifier: calendar.source?.sourceIdentifier ?? "",
+            sourceTitle: calendar.source?.title ?? "",
+            color: colorRGBA(from: calendar.cgColor)
+        )
+    }
+
     /// EKReminder → MeetingEvent. Reminders without a due date return nil so
     /// they don't pollute the timeline.
-    private func toMeetingEvent(_ rem: EKReminder) -> MeetingEvent? {
+    nonisolated private static func toMeetingEvent(_ rem: EKReminder) -> MeetingEvent? {
         guard let due = resolveDueDate(rem) else { return nil }
         let id = "reminder:\(rem.calendarItemIdentifier)"
         return MeetingEvent(
@@ -222,7 +288,7 @@ final class EventKitSource {
     /// Reminders with hour/minute set get exact times; date-only reminders
     /// fall back to 09:00 — Apple Reminders' own default reminder time —
     /// so they sort sensibly into the "morning" of the timeline.
-    private func resolveDueDate(_ rem: EKReminder) -> Date? {
+    nonisolated private static func resolveDueDate(_ rem: EKReminder) -> Date? {
         guard let comps = rem.dueDateComponents else { return nil }
         let cal = Calendar.current
         if let exact = cal.date(from: comps), comps.hour != nil || comps.minute != nil {
@@ -235,7 +301,7 @@ final class EventKitSource {
         return cal.date(from: anchored)
     }
 
-    private func toMeetingEvent(_ ek: EKEvent) -> MeetingEvent {
+    nonisolated private static func toMeetingEvent(_ ek: EKEvent) -> MeetingEvent {
         let details = [ek.notes, ek.location, ek.url?.absoluteString]
             .compactMap { $0 }
             .joined(separator: "\n")
@@ -284,7 +350,7 @@ final class EventKitSource {
     /// attendee flagged `isCurrentUser`. Events with no such attendee (local
     /// calendars, personal events, events you organize) return `.unknown`,
     /// which the overlay filter always fires.
-    private func rsvp(for ek: EKEvent) -> MeetingEvent.RSVP {
+    nonisolated private static func rsvp(for ek: EKEvent) -> MeetingEvent.RSVP {
         guard let me = ek.attendees?.first(where: { $0.isCurrentUser }) else {
             return .unknown
         }
@@ -297,16 +363,123 @@ final class EventKitSource {
         }
     }
 
-    private func colorRGBA(from cgColor: CGColor?) -> MeetingEvent.ColorRGBA? {
-        guard let cgColor, let components = cgColor.components, components.count >= 3 else {
-            return nil
+    nonisolated private static func colorRGBA(from cgColor: CGColor?) -> MeetingEvent.ColorRGBA? {
+        guard let cgColor else { return nil }
+        let resolved: CGColor
+        if let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
+           let converted = cgColor.converted(to: sRGB, intent: .defaultIntent, options: nil) {
+            resolved = converted
+        } else {
+            resolved = cgColor
         }
-        let alpha = components.count >= 4 ? components[3] : 1.0
-        return MeetingEvent.ColorRGBA(
-            red: Double(components[0]),
-            green: Double(components[1]),
-            blue: Double(components[2]),
-            alpha: Double(alpha)
+        guard let components = resolved.components else { return nil }
+        if components.count >= 3 {
+            let alpha = components.count >= 4 ? components[3] : 1.0
+            return MeetingEvent.ColorRGBA(
+                red: Double(components[0]),
+                green: Double(components[1]),
+                blue: Double(components[2]),
+                alpha: Double(alpha)
+            )
+        } else if components.count >= 2 {
+            let gray = Double(components[0])
+            return MeetingEvent.ColorRGBA(
+                red: gray,
+                green: gray,
+                blue: gray,
+                alpha: Double(components[1])
+            )
+        }
+        return nil
+    }
+}
+
+@MainActor
+final class EventKitSource {
+    nonisolated enum AccessState: Equatable, Sendable {
+        case notDetermined
+        case denied
+        case restricted
+        case granted
+    }
+
+    private let backend: any EventKitBackend
+
+    /// Set of EventKit calendar identifiers the user opted into. Empty = all.
+    var enabledCalendarIdentifiers: Set<String> = []
+
+    /// Called on `@MainActor` when the underlying store reports a change so the
+    /// aggregator can re-fetch.
+    var onChange: (() -> Void)?
+
+    init(backend: any EventKitBackend = EventKitWorker()) {
+        self.backend = backend
+    }
+
+    // MARK: - Permissions
+
+    func authorizationStates() async -> (event: AccessState, reminder: AccessState) {
+        await backend.authorizationStates()
+    }
+
+    /// Requests full read access for calendar events.
+    func requestAccess() async -> AccessState {
+        let state = await backend.requestAccess()
+        if state == .granted {
+            await ensureChangeObserver()
+        }
+        return state
+    }
+
+    /// Companion to `requestAccess()` for the reminders scope.
+    func requestReminderAccess() async -> AccessState {
+        let state = await backend.requestReminderAccess()
+        if state == .granted {
+            // Either scope being granted is enough to wire up the change
+            // observer — `EKEventStoreChanged` fires for both event and reminder
+            // mutations once the store is being used.
+            await ensureChangeObserver()
+        }
+        return state
+    }
+
+    /// Idempotently registers the `EKEventStoreChanged` observer inside the
+    /// worker actor and forwards notifications to `onChange` on `@MainActor`.
+    func ensureChangeObserver() async {
+        await backend.ensureChangeObserver { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.onChange?()
+            }
+        }
+    }
+
+    // MARK: - Fetch
+
+    /// Returns authorization states, sorted calendar catalog, and (optionally)
+    /// filtered events from start-of-today to `now + horizon` in a single
+    /// coordinated actor call.
+    func fetchPollSnapshot(
+        horizon: TimeInterval = 24 * 3600,
+        includeEvents: Bool = true
+    ) async -> EventKitPollSnapshot? {
+        let identifiers = enabledCalendarIdentifiers
+        return await backend.fetchPollSnapshot(
+            enabledCalendarIdentifiers: identifiers,
+            horizon: horizon,
+            includeEvents: includeEvents
         )
+    }
+
+    /// Returns today's incomplete reminders that have a due date, mapped to
+    /// `MeetingEvent` with `kind == .reminder`.
+    func fetchTodayReminders() async -> [MeetingEvent] {
+        await backend.fetchTodayReminders()
+    }
+
+    // MARK: - Reminder completion
+
+    /// Marks an EKReminder as completed and saves it off `@MainActor`.
+    func completeReminder(meetingEventID: String) async throws {
+        try await backend.completeReminder(meetingEventID: meetingEventID)
     }
 }

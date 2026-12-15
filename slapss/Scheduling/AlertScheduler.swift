@@ -549,13 +549,14 @@ final class AlertScheduler: ObservableObject {
 
     // MARK: - User actions
 
-    /// Marks the reminder as complete in the EventKit store, then dismisses
-    /// the overlay. The EKEventStoreChanged notification that follows the save
-    /// will trigger a CalendarAggregator refresh, removing the reminder from
-    /// the upcoming list automatically.
+    /// Dismisses the overlay immediately and marks the reminder as complete in
+    /// the EventKit store asynchronously off `@MainActor`. The
+    /// `EKEventStoreChanged` notification that follows the save triggers a
+    /// `CalendarAggregator` refresh, removing the reminder from the upcoming
+    /// list automatically.
     func completeReminder(_ meeting: MeetingEvent) {
-        aggregator?.completeReminder(meetingEventID: meeting.id)
         dismiss(meeting)
+        aggregator?.completeReminder(meetingEventID: meeting.id)
     }
 
     func handleJoin(_ meeting: MeetingEvent) {

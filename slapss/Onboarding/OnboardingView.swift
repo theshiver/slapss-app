@@ -25,7 +25,6 @@
 //
 
 import AppKit
-import EventKit
 import SwiftUI
 
 struct OnboardingView: View {
@@ -448,18 +447,22 @@ struct OnboardingView: View {
                         SourceLabel(text: lm["onboarding.step.calendars.onThisMac"])
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(aggregator.availableEventKitCalendars, id: \.calendarIdentifier) { calendar in
-                            Toggle(isOn: bindingForEventKitCalendar(id: calendar.calendarIdentifier)) {
+                        ForEach(aggregator.availableEventKitCalendars) { calendar in
+                            Toggle(isOn: bindingForEventKitCalendar(id: calendar.id)) {
                                 HStack(spacing: 8) {
                                     Circle()
-                                        .fill(Color(cgColor: calendar.cgColor))
+                                        .fill(
+                                            calendar.color.map {
+                                                Color(red: $0.red, green: $0.green, blue: $0.blue, opacity: $0.alpha)
+                                            } ?? Tokens.ink4
+                                        )
                                         .frame(width: 8, height: 8)
                                     Text(calendar.title)
                                         .font(.system(size: 13))
                                         .foregroundStyle(Tokens.ink)
                                         .lineLimit(1)
                                     Spacer()
-                                    Text(calendar.source.title)
+                                    Text(calendar.sourceTitle)
                                         .font(.system(size: 11))
                                         .foregroundStyle(Tokens.ink3)
                                 }
@@ -659,7 +662,7 @@ struct OnboardingView: View {
         calendarBinding(
             id: id,
             keyPath: \.enabledEventKitCalendarIDs,
-            allIDs: { aggregator.availableEventKitCalendars.map(\.calendarIdentifier) },
+            allIDs: { aggregator.availableEventKitCalendars.map(\.id) },
             apply: aggregator.setEnabledEventKitCalendars
         )
     }

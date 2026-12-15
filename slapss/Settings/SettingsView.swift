@@ -7,7 +7,6 @@
 //
 
 import AppKit
-import EventKit
 import StoreKit
 import SwiftUI
 
@@ -482,16 +481,20 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ForEach(calendars, id: \.calendarIdentifier) { calendar in
+                    ForEach(calendars) { calendar in
                         VStack(alignment: .leading, spacing: 2) {
-                            Toggle(isOn: bindingForEventKit(id: calendar.calendarIdentifier)) {
+                            Toggle(isOn: bindingForEventKit(id: calendar.id)) {
                                 HStack {
                                     Circle()
-                                        .fill(Color(cgColor: calendar.cgColor))
+                                        .fill(
+                                            calendar.color.map {
+                                                Color(red: $0.red, green: $0.green, blue: $0.blue, opacity: $0.alpha)
+                                            } ?? .secondary
+                                        )
                                         .frame(width: 10, height: 10)
                                     Text(calendar.title)
                                     Spacer()
-                                    Text(calendar.source.title)
+                                    Text(calendar.sourceTitle)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -499,10 +502,10 @@ struct SettingsView: View {
                             .toggleStyle(.checkbox)
 
                             if settings.enableGoogleAuthUser,
-                               pickerCalendarIDs.contains(calendar.calendarIdentifier) {
+                               pickerCalendarIDs.contains(calendar.id) {
                                 Picker(
                                     lm["settings.calendars.openMeetAs"],
-                                    selection: authUserBinding(id: calendar.calendarIdentifier)
+                                    selection: authUserBinding(id: calendar.id)
                                 ) {
                                     Text(lm["settings.calendars.defaultAccount"]).tag(-1)
                                     ForEach(0..<5) { index in
@@ -534,12 +537,12 @@ struct SettingsView: View {
     /// identified (Google Workspace accounts on a custom domain are
     /// indistinguishable from other CalDAV sources), we fall back to offering
     /// it on every calendar so the option isn't silently unavailable.
-    private func googleAuthUserCalendarIDs(in calendars: [EKCalendar]) -> Set<String> {
+    private func googleAuthUserCalendarIDs(in calendars: [EventKitCalendar]) -> Set<String> {
         let googleIDs = calendars
             .filter(isLikelyGoogleCalendar)
-            .map(\.calendarIdentifier)
+            .map(\.id)
         if googleIDs.isEmpty {
-            return Set(calendars.map(\.calendarIdentifier))
+            return Set(calendars.map(\.id))
         }
         return Set(googleIDs)
     }
@@ -550,8 +553,8 @@ struct SettingsView: View {
     /// accounts use the email address). Custom-domain Workspace accounts can't
     /// be told apart from generic CalDAV here and fall through to the caller's
     /// all-calendars fallback.
-    private func isLikelyGoogleCalendar(_ calendar: EKCalendar) -> Bool {
-        let title = calendar.source.title.lowercased()
+    private func isLikelyGoogleCalendar(_ calendar: EventKitCalendar) -> Bool {
+        let title = calendar.sourceTitle.lowercased()
         return title.contains("google")
             || title.contains("gmail")
             || title.contains("googlemail")
@@ -623,7 +626,7 @@ struct SettingsView: View {
             },
             set: { newValue in
                 if settings.enabledEventKitCalendarIDs.isEmpty {
-                    let all = aggregator.availableEventKitCalendars.map(\.calendarIdentifier)
+                    let all = aggregator.availableEventKitCalendars.map(\.id)
                     settings.enabledEventKitCalendarIDs = Set(all)
                 }
                 if newValue {

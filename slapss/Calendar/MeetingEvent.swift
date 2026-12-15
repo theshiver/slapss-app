@@ -8,7 +8,7 @@
 
 import Foundation
 
-struct MeetingEvent: Identifiable, Hashable {
+nonisolated struct MeetingEvent: Identifiable, Hashable, Sendable {
     /// Stable identity across refreshes. EventKit uses `eventIdentifier`,
     /// Graph uses the event's `id`, reminders use the EKReminder identifier.
     /// Prefix with the source/kind so collisions across sources are impossible.
@@ -35,7 +35,7 @@ struct MeetingEvent: Identifiable, Hashable {
     var matchedEventKitIdentifier: String? = nil
     var googleAuthUserEmail: String? = nil
 
-    enum Source: String, Hashable {
+    enum Source: String, Hashable, Sendable {
         case eventKit
         case graph
         case google
@@ -44,7 +44,7 @@ struct MeetingEvent: Identifiable, Hashable {
     /// Current user's response to a meeting invite. Only `.tentative` and
     /// `.declined` are treated as "not accepted" by the overlay filter;
     /// everything else (including `.needsAction` and `.unknown`) still fires.
-    enum RSVP: String, Hashable {
+    enum RSVP: String, Hashable, Sendable {
         case accepted
         case tentative
         case declined
@@ -54,7 +54,7 @@ struct MeetingEvent: Identifiable, Hashable {
         case unknown
     }
 
-    enum Kind: String, Hashable {
+    enum Kind: String, Hashable, Sendable {
         /// A scheduled calendar event with a start and end time.
         case meeting
         /// An EKReminder rendered as an instant-in-time entry. `startDate`
@@ -64,7 +64,7 @@ struct MeetingEvent: Identifiable, Hashable {
     }
 
     /// Lightweight color carrier so the model stays free of AppKit/SwiftUI imports.
-    struct ColorRGBA: Hashable {
+    struct ColorRGBA: Hashable, Sendable {
         let red: Double
         let green: Double
         let blue: Double
@@ -106,6 +106,7 @@ struct MeetingEvent: Identifiable, Hashable {
 
 // MARK: - Display helpers
 
+@MainActor
 extension MeetingEvent {
     /// "2:00 PM – 3:00 PM" or "14:00 – 15:00" — respects the user's
     /// 12/24-hour clock preference from System Settings.
