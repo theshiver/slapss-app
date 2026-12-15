@@ -13,14 +13,14 @@
 
 import Foundation
 
-enum GraphTypes {
+nonisolated enum GraphTypes {
     // MARK: - Calendars
 
-    struct CalendarListResponse: Decodable {
+    nonisolated struct CalendarListResponse: Decodable, Sendable {
         let value: [Calendar]
     }
 
-    struct Calendar: Decodable, Identifiable {
+    nonisolated struct Calendar: Decodable, Identifiable, Sendable {
         let id: String
         let name: String
         /// Hex like "#FF0000" — sometimes nil on Graph responses.
@@ -30,11 +30,11 @@ enum GraphTypes {
 
     // MARK: - Events
 
-    struct EventListResponse: Decodable {
+    nonisolated struct EventListResponse: Decodable, Sendable {
         let value: [Event]
     }
 
-    struct Event: Decodable {
+    nonisolated struct Event: Decodable, Sendable {
         let id: String
         let iCalUId: String?
         let subject: String?
@@ -52,19 +52,19 @@ enum GraphTypes {
 
     /// The signed-in user's response to the event. `response` is one of
     /// none / organizer / tentativelyAccepted / accepted / declined / notResponded.
-    struct ResponseStatus: Decodable {
+    nonisolated struct ResponseStatus: Decodable, Sendable {
         let response: String?
     }
 
-    struct Attendee: Decodable {
-        struct EmailAddress: Decodable {
+    nonisolated struct Attendee: Decodable, Sendable {
+        nonisolated struct EmailAddress: Decodable, Sendable {
             let name: String?
             let address: String?
         }
         let emailAddress: EmailAddress
     }
 
-    struct DateTimeTimeZone: Decodable {
+    nonisolated struct DateTimeTimeZone: Decodable, Sendable {
         /// Format: "2026-04-30T13:00:00.0000000" — no timezone suffix.
         /// We force UTC via the `Prefer: outlook.timezone="UTC"` request header,
         /// so all dateTime values are in UTC and the parser appends 'Z'.
@@ -72,17 +72,17 @@ enum GraphTypes {
         let timeZone: String
     }
 
-    struct Location: Decodable {
+    nonisolated struct Location: Decodable, Sendable {
         let displayName: String?
     }
 
-    struct OnlineMeeting: Decodable {
+    nonisolated struct OnlineMeeting: Decodable, Sendable {
         let joinUrl: String?
     }
 
     // MARK: - Profile
 
-    struct UserResponse: Decodable {
+    nonisolated struct UserResponse: Decodable, Sendable {
         let id: String
         let displayName: String?
         let userPrincipalName: String?
