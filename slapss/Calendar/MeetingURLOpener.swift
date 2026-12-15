@@ -19,24 +19,62 @@ import Foundation
 
 @MainActor
 enum MeetingURLOpener {
+    private static let teamsHosts: Set<String> = [
+        "teams.microsoft.com",
+        "teams.live.com",
+    ]
+
     /// - Parameter authUser: the Google `authuser` index for this meeting's
     ///   calendar, if the user configured one. When set and the URL is a
     ///   `meet.google.com` link, `?authuser=N` is applied so the meeting opens
     ///   in the matching Google account. Ignored for non-Meet URLs.
     static func open(_ url: URL, authUser: String? = nil) {
-        let target = applyAuthUserIfNeeded(url, authUser: authUser)
-        let urlString = target.absoluteString
+        open(
+            url,
+            authUser: authUser,
+            canOpenDeepLink: { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil },
+            openURL: { _ = NSWorkspace.shared.open($0) }
+        )
+    }
 
-        if urlString.contains("teams.microsoft.com") || urlString.contains("teams.live.com") {
-            let deepLinkString = urlString.replacingOccurrences(of: "https://", with: "msteams://")
-            if let deepLink = URL(string: deepLinkString),
-               NSWorkspace.shared.urlForApplication(toOpen: deepLink) != nil {
-                NSWorkspace.shared.open(deepLink)
-                return
+    static func open(
+        _ url: URL,
+        authUser: String? = nil,
+        canOpenDeepLink: (URL) -> Bool,
+        openURL: (URL) -> Void
+    ) {
+        guard let destination = resolvedURL(
+            for: url,
+            authUser: authUser,
+            canOpenDeepLink: canOpenDeepLink
+        ) else { return }
+
+        openURL(destination)
+    }
+
+    /// Validates and resolves a meeting URL to the final URL that should be
+    /// opened, or `nil` if the URL does not use `https` with a non-empty host.
+    static func resolvedURL(
+        for url: URL,
+        authUser: String? = nil,
+        canOpenDeepLink: (URL) -> Bool
+    ) -> URL? {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty
+        else { return nil }
+
+        let target = applyAuthUserIfNeeded(url, authUser: authUser)
+
+        if let targetHost = target.host?.lowercased(),
+           teamsHosts.contains(targetHost),
+           var components = URLComponents(url: target, resolvingAgainstBaseURL: false) {
+            components.scheme = "msteams"
+            if let deepLink = components.url, canOpenDeepLink(deepLink) {
+                return deepLink
             }
         }
 
-        NSWorkspace.shared.open(target)
+        return target
     }
 
     /// Opens a calendar event directly in Calendar.app.
@@ -55,9 +93,10 @@ enum MeetingURLOpener {
     /// links. Leaves every other URL untouched. Replacing rather than blindly
     /// appending guards against a meeting link that already carries an
     /// `authuser` value.
-    private static func applyAuthUserIfNeeded(_ url: URL, authUser: String?) -> URL {
-        guard let authUser, !authUser.isEmpty,
-              let host = url.host, host.contains("meet.google.com"),
+    static func applyAuthUserIfNeeded(_ url: URL, authUser: String?) -> URL {
+        guard url.scheme?.lowercased() == "https",
+              let authUser, !authUser.isEmpty,
+              let host = url.host, host.lowercased() == "meet.google.com",
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return url }
 
