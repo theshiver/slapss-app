@@ -156,12 +156,31 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(onlyAcceptedMeetings, forKey: Key.onlyAcceptedMeetings) }
     }
 
+    /// Pre-folded, trimmed, non-empty copies of `alertExcludedKeywords` so
+    /// `isAlertExcluded(title:)` avoids repeating Unicode folding on every
+    /// watchdog tick and agenda render.
+    private var foldedExcludedKeywords: [String] = []
+
     /// Words that switch off the full-screen alert and lead notification for
     /// meetings whose title contains them ("Lunch", "PTO"). Like
     /// `onlyAcceptedMeetings` this is scheduler-only: matching meetings stay
     /// in the popover, marked as alert-off. Default: empty.
     @Published var alertExcludedKeywords: [String] {
-        didSet { defaults.set(alertExcludedKeywords, forKey: Key.alertExcludedKeywords) }
+        didSet {
+            defaults.set(alertExcludedKeywords, forKey: Key.alertExcludedKeywords)
+            foldedExcludedKeywords = Self.foldKeywords(alertExcludedKeywords)
+        }
+    }
+
+    private static func fold(_ string: String) -> String {
+        string.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    private static func foldKeywords(_ keywords: [String]) -> [String] {
+        keywords.compactMap { keyword in
+            let folded = fold(keyword.trimmingCharacters(in: .whitespaces))
+            return folded.isEmpty ? nil : folded
+        }
     }
 
     /// True when `title` contains one of `alertExcludedKeywords` at the start
@@ -169,13 +188,9 @@ final class AppSettings: ObservableObject {
     /// "Lunches", "pto" does not match "Crypto sync". Plain substring search,
     /// no regex, so nothing the user types is interpreted.
     func isAlertExcluded(title: String) -> Bool {
-        let fold: (String) -> String = {
-            $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-        }
-        let t = fold(title)
-        return alertExcludedKeywords.contains { keyword in
-            let k = fold(keyword.trimmingCharacters(in: .whitespaces))
-            guard !k.isEmpty else { return false }
+        guard !foldedExcludedKeywords.isEmpty else { return false }
+        let t = Self.fold(title)
+        return foldedExcludedKeywords.contains { k in
             var from = t.startIndex
             while let r = t.range(of: k, range: from..<t.endIndex) {
                 if r.lowerBound == t.startIndex { return true }
@@ -286,7 +301,9 @@ final class AppSettings: ObservableObject {
         // Defaults to false (UserDefaults.bool returns false for a missing key)
         // so existing users keep firing overlays for tentative meetings.
         self.onlyAcceptedMeetings = defaults.bool(forKey: Key.onlyAcceptedMeetings)
-        self.alertExcludedKeywords = defaults.stringArray(forKey: Key.alertExcludedKeywords) ?? []
+        let storedExcludedKeywords = defaults.stringArray(forKey: Key.alertExcludedKeywords) ?? []
+        self.alertExcludedKeywords = storedExcludedKeywords
+        self.foldedExcludedKeywords = Self.foldKeywords(storedExcludedKeywords)
 
         // Theme — falls back to .sunset (the original look) for missing or
         // unrecognized stored values.

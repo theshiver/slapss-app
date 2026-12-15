@@ -82,6 +82,15 @@ To check that it compiles without any signing setup at all:
 xcodebuild build -project slapss.xcodeproj -scheme slapss -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
 ```
 
+Unit tests live in `slapssTests/` and run in CI on every push and pull request.
+They are hosted inside the app, so a local run launches it. Give that copy its
+own bundle ID, otherwise it shares settings and calendar permissions with the
+Slapss you have installed:
+
+```
+xcodebuild test -project slapss.xcodeproj -scheme slapss -destination 'platform=macOS' CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_STYLE=Manual CODE_SIGN_ENTITLEMENTS= ENABLE_APP_SANDBOX=NO PRODUCT_BUNDLE_IDENTIFIER=com.example.slapss.tests
+```
+
 ## Contributing
 
 Bug fixes, translation corrections, and accessibility improvements are welcome.

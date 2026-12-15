@@ -488,6 +488,12 @@ final class CalendarAggregator: ObservableObject {
         }
     }
 
+    #if DEBUG
+    func setUpcomingMeetingsForTesting(_ meetings: [MeetingEvent]) {
+        upcomingMeetings = meetings
+    }
+    #endif
+
     private func startRefreshTimer() {
         refreshTimer?.invalidate()
         // 30-second cadence. EKEventStoreChanged handles the actual "new
