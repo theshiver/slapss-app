@@ -110,12 +110,17 @@ extension MeetingEvent {
     /// "2:00 PM – 3:00 PM" or "14:00 – 15:00" — respects the user's
     /// 12/24-hour clock preference from System Settings.
     var timeRangeString: String {
-        "\(Self.timeFormatter.string(from: startDate)) – \(Self.timeFormatter.string(from: endDate))"
+        "\(Self.formatShortTime(startDate)) – \(Self.formatShortTime(endDate))"
     }
 
     /// "2:00 PM" or "14:00" — respects the user's 12/24-hour preference.
     var startTimeString: String {
-        Self.timeFormatter.string(from: startDate)
+        Self.formatShortTime(startDate)
+    }
+
+    /// Formats a date using the shared short-time formatter.
+    static func formatShortTime(_ date: Date) -> String {
+        timeFormatter.string(from: date)
     }
 
     /// Shared short-time formatter. `.short` style honours the locale's
@@ -123,6 +128,7 @@ extension MeetingEvent {
     /// & Region) without requiring a hard-coded format string.
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
         f.dateStyle = .none
         f.timeStyle = .short
         return f

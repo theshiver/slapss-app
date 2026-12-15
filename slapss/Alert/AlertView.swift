@@ -58,6 +58,27 @@ enum AlertState: Equatable {
     // state still drives the dot color and label.
 }
 
+/// Captures the subset of time that changes what `AlertView` renders, so the
+/// 1-second timer only mutates `tick` (and re-evaluates `body`) when the alert
+/// state or displayed countdown bucket changes.
+struct AlertDisplayKey: Equatable {
+    let state: AlertState
+    let bucket: Int
+
+    init(now: Date, start: Date) {
+        let interval = start.timeIntervalSince(now)
+        let state = AlertState.compute(now: now, start: start)
+        self.state = state
+        switch state {
+        case .upcoming, .live, .late:
+            self.bucket = max(0, Int(abs(interval) / 60))
+        case .imminent:
+            let secs = max(0, Int(interval))
+            self.bucket = secs > 5 ? secs : 0
+        }
+    }
+}
+
 // MARK: - AlertView
 
 struct AlertView: View {
@@ -164,7 +185,13 @@ struct AlertView: View {
         // cover the screen.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
-        .onReceive(timer) { tick = $0 }
+        .onReceive(timer) { now in
+            if AlertDisplayKey(now: now, start: meeting.startDate)
+                != AlertDisplayKey(now: tick, start: meeting.startDate)
+            {
+                tick = now
+            }
+        }
         .onChange(of: state) { _, new in
             if new == .late && !reduceMotion { nudge += 1 }
         }
@@ -667,10 +694,7 @@ struct AlertView: View {
 
     /// Respects the user's 12/24-hour preference from System Settings.
     private func timeString(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateStyle = .none
-        f.timeStyle = .short
-        return f.string(from: date)
+        MeetingEvent.formatShortTime(date)
     }
 }
 

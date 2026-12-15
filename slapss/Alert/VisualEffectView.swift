@@ -25,8 +25,14 @@ struct VisualEffectView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        view.material = material
-        view.blendingMode = blendingMode
-        view.isEmphasized = emphasized
+        if view.material != material {
+            view.material = material
+        }
+        if view.blendingMode != blendingMode {
+            view.blendingMode = blendingMode
+        }
+        if view.isEmphasized != emphasized {
+            view.isEmphasized = emphasized
+        }
     }
 }
