@@ -28,18 +28,18 @@ struct MeshBackground: View, Animatable {
     enum Palette {
         case warm, cool, sunset, forest, urgent
 
-        fileprivate var colors: [Color] {
+        fileprivate var colors: (Color, Color, Color) {
             switch self {
             case .warm:
-                return [Color(rgb: 0xc97a3a), Color(rgb: 0x6b4a8a), Color(rgb: 0x3a5a8a)]
+                return (Color(rgb: 0xc97a3a), Color(rgb: 0x6b4a8a), Color(rgb: 0x3a5a8a))
             case .cool:
-                return [Color(rgb: 0x2d6cb0), Color(rgb: 0x5a3a8a), Color(rgb: 0x3a8a7a)]
+                return (Color(rgb: 0x2d6cb0), Color(rgb: 0x5a3a8a), Color(rgb: 0x3a8a7a))
             case .sunset:
-                return [Color(rgb: 0xe06b3a), Color(rgb: 0xa83a6b), Color(rgb: 0x5a3a8a)]
+                return (Color(rgb: 0xe06b3a), Color(rgb: 0xa83a6b), Color(rgb: 0x5a3a8a))
             case .forest:
-                return [Color(rgb: 0x3a8a5a), Color(rgb: 0x2d6c5a), Color(rgb: 0x5a6c3a)]
+                return (Color(rgb: 0x3a8a5a), Color(rgb: 0x2d6c5a), Color(rgb: 0x5a6c3a))
             case .urgent:
-                return [Color(rgb: 0xd04a3a), Color(rgb: 0x8a3a3a), Color(rgb: 0x6b2d3a)]
+                return (Color(rgb: 0xd04a3a), Color(rgb: 0x8a3a3a), Color(rgb: 0x6b2d3a))
             }
         }
     }
@@ -58,6 +58,22 @@ struct MeshBackground: View, Animatable {
     /// MenuBarExtra view graph never goes away, so an always-on timeline
     /// would redraw with nothing on screen (see CLAUDE.md).
     var animating = true
+    private let meshColors: [Color]
+
+    init(
+        palette: Palette,
+        energy: Double = 0,
+        base: Color = Color(rgb: 0x0c0c10),
+        tint: Double = 1,
+        animating: Bool = true
+    ) {
+        self.palette = palette
+        self.energy = energy
+        self.base = base
+        self.tint = tint
+        self.animating = animating
+        self.meshColors = Self.makeColors(palette: palette, base: base, tint: tint)
+    }
 
     var animatableData: Double {
         get { energy }
@@ -77,7 +93,7 @@ struct MeshBackground: View, Animatable {
                 width: 4,
                 height: 4,
                 points: points(t: t),
-                colors: colors,
+                colors: meshColors,
                 background: base,
                 smoothsColors: true
             )
@@ -113,14 +129,17 @@ struct MeshBackground: View, Animatable {
     /// Same composition as the old blob layout: first color upper-left of
     /// center, second lower-right, third through the middle, dark corners so
     /// the card in the center gets the color and the edges fall off.
-    private var colors: [Color] {
-        let c = palette.colors.map { $0.opacity(tint) }
+    static func makeColors(palette: Palette, base: Color, tint: Double) -> [Color] {
+        let raw = palette.colors
+        let c0 = raw.0.opacity(tint)
+        let c1 = raw.1.opacity(tint)
+        let c2 = raw.2.opacity(tint)
         let edge = 0.35
         return [
-            base, c[0].opacity(edge), c[2].opacity(edge), base,
-            c[0].opacity(edge + 0.1), c[0], c[2], c[1].opacity(edge),
-            c[2].opacity(edge), c[2], c[1], c[1].opacity(edge + 0.1),
-            base, c[2].opacity(edge), c[1].opacity(edge), base,
+            base, c0.opacity(edge), c2.opacity(edge), base,
+            c0.opacity(edge + 0.1), c0, c2, c1.opacity(edge),
+            c2.opacity(edge), c2, c1, c1.opacity(edge + 0.1),
+            base, c2.opacity(edge), c1.opacity(edge), base,
         ]
     }
 }
