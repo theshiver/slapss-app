@@ -5,6 +5,11 @@ All notable user-facing changes to Slapss.
 This file is the source of truth for release notes. The public web changelog and
 GitHub Releases are generated from it.
 
+## Unreleased
+
+- **Fixed:** Turning **Only alert for accepted meetings** on or off now takes effect right away, including for heads-up notifications that were already scheduled.
+- **Improved:** Slapss does less work in the background while the menu bar popover is closed, and while a full-screen alert is on screen.
+
 ## v2.4.1 — November 30, 2026
 
 - **Improved:** Added a direct "Rate Slapss" link in Preferences → About across all 8 languages.
