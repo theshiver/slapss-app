@@ -41,6 +41,10 @@ enum MeetingLinkDetector {
     /// in the Xcode 26 SDK; all callers are already on the main actor.
     @MainActor
     static func firstURL(in text: String) -> URL? {
+        guard !text.isEmpty,
+              text.range(of: "http", options: .caseInsensitive) != nil else {
+            return nil
+        }
         let text = unwrapClickProtection(in: text)
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         for (_, regex) in patterns {

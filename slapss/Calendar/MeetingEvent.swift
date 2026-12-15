@@ -34,6 +34,9 @@ struct MeetingEvent: Identifiable, Hashable {
     var calendarWebURL: URL? = nil
     var matchedEventKitIdentifier: String? = nil
     var googleAuthUserEmail: String? = nil
+    /// First detected meeting URL (Zoom / Teams / Meet / Webex / etc.),
+    /// precomputed once at initialization so repeated UI reads are O(1).
+    let joinURL: URL?
 
     enum Source: String, Hashable {
         case eventKit
@@ -71,6 +74,51 @@ struct MeetingEvent: Identifiable, Hashable {
         let alpha: Double
     }
 
+    init(
+        id: String,
+        title: String,
+        startDate: Date,
+        endDate: Date,
+        location: String?,
+        rawDetails: String,
+        calendarTitle: String,
+        calendarColor: ColorRGBA?,
+        calendarID: String? = nil,
+        source: Source,
+        attendees: [String],
+        kind: Kind = .meeting,
+        rsvp: RSVP = .unknown,
+        iCalUID: String? = nil,
+        calendarWebURL: URL? = nil,
+        matchedEventKitIdentifier: String? = nil,
+        googleAuthUserEmail: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.startDate = startDate
+        self.endDate = endDate
+        self.location = location
+        self.rawDetails = rawDetails
+        self.calendarTitle = calendarTitle
+        self.calendarColor = calendarColor
+        self.calendarID = calendarID
+        self.source = source
+        self.attendees = attendees
+        self.kind = kind
+        self.rsvp = rsvp
+        self.iCalUID = iCalUID
+        self.calendarWebURL = calendarWebURL
+        self.matchedEventKitIdentifier = matchedEventKitIdentifier
+        self.googleAuthUserEmail = googleAuthUserEmail
+        if let fromDetails = MeetingLinkDetector.firstURL(in: rawDetails) {
+            self.joinURL = fromDetails
+        } else if let location, !location.isEmpty, !rawDetails.contains(location) {
+            self.joinURL = MeetingLinkDetector.firstURL(in: location)
+        } else {
+            self.joinURL = nil
+        }
+    }
+
     /// Convenience predicate; reminders branch differently in scheduling and
     /// rendering paths.
     var isReminder: Bool { kind == .reminder }
@@ -91,16 +139,6 @@ struct MeetingEvent: Identifiable, Hashable {
         let body = String(id.dropFirst("ek:".count))
         guard let separator = body.lastIndex(of: "#") else { return body }
         return String(body[body.startIndex..<separator])
-    }
-
-    /// First detected meeting URL (Zoom / Teams / Meet / Webex). Computed lazily
-    /// by `MeetingLinkDetector` to keep the model immutable + cheap to compare.
-    /// `@MainActor` because `MeetingLinkDetector.firstURL` is MainActor-isolated
-    /// (NSRegularExpression in the Xcode 26 SDK); all call sites are on the main actor.
-    @MainActor
-    var joinURL: URL? {
-        MeetingLinkDetector.firstURL(in: rawDetails)
-            ?? location.flatMap(MeetingLinkDetector.firstURL(in:))
     }
 }
 

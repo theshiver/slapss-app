@@ -1137,8 +1137,7 @@ private struct AgendaRow: View {
     private static let trailingControlDrop: CGFloat = 2.5
 
     var body: some View {
-        // Resolve @MainActor-isolated joinURL once here so child views can
-        // receive it as a plain URL? without needing @MainActor themselves.
+        // Precomputed and stored on MeetingEvent at initialization.
         let joinURL = event.joinURL
         let hasContent = !event.calendarTitle.isEmpty
             || (event.location.map { !$0.isEmpty } ?? false)
@@ -1347,9 +1346,8 @@ private struct AgendaRow: View {
 
 /// Expanded content shown below an `AgendaRow` header when the user taps it.
 /// Displays calendar identity, full time range, location, attendees, and (for
-/// upcoming meetings) a Join button. Receives `joinURL` as a plain `URL?`
-/// rather than calling `event.joinURL` itself — the caller resolves the
-/// `@MainActor`-isolated property and passes the result in.
+/// upcoming meetings) a Join button. Receives `joinURL` (precomputed on
+/// `MeetingEvent`) from `AgendaRow`.
 private struct AgendaRowDetailPanel: View {
     let event: MeetingEvent
     let dimmed: Bool
