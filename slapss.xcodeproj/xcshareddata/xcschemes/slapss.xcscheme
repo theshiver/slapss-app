@@ -32,10 +32,10 @@
       <Testables>
          <TestableReference
             skipped = "NO"
-            parallelizable = "YES">
+            parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "183718082FA36000001AAAD2"
+               BlueprintIdentifier = "A100000B2FA3505E001AAAD2"
                BuildableName = "slapssTests.xctest"
                BlueprintName = "slapssTests"
                ReferencedContainer = "container:slapss.xcodeproj">

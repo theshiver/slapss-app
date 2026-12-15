@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXContainerItemProxy section */
-		183718062FA36000001AAAD2 /* PBXContainerItemProxy */ = {
+		A10000062FA3505E001AAAD2 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 183717BE2FA3505E001AAAD2 /* Project object */;
 			proxyType = 1;
@@ -18,7 +18,7 @@
 
 /* Begin PBXFileReference section */
 		183717C62FA3505E001AAAD2 /* slapss.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = slapss.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		183718012FA36000001AAAD2 /* slapssTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = slapssTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000012FA3505E001AAAD2 /* slapssTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = slapssTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -40,7 +40,7 @@
 			path = slapss;
 			sourceTree = "<group>";
 		};
-		183718022FA36000001AAAD2 /* slapssTests */ = {
+		A10000022FA3505E001AAAD2 /* slapssTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = slapssTests;
 			sourceTree = "<group>";
@@ -55,7 +55,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		183718042FA36000001AAAD2 /* Frameworks */ = {
+		A10000042FA3505E001AAAD2 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -69,7 +69,7 @@
 			isa = PBXGroup;
 			children = (
 				183717C82FA3505E001AAAD2 /* slapss */,
-				183718022FA36000001AAAD2 /* slapssTests */,
+				A10000022FA3505E001AAAD2 /* slapssTests */,
 				183717C72FA3505E001AAAD2 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -78,7 +78,7 @@
 			isa = PBXGroup;
 			children = (
 				183717C62FA3505E001AAAD2 /* slapss.app */,
-				183718012FA36000001AAAD2 /* slapssTests.xctest */,
+				A10000012FA3505E001AAAD2 /* slapssTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -108,27 +108,27 @@
 			productReference = 183717C62FA3505E001AAAD2 /* slapss.app */;
 			productType = "com.apple.product-type.application";
 		};
-		183718082FA36000001AAAD2 /* slapssTests */ = {
+		A100000B2FA3505E001AAAD2 /* slapssTests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 1837180B2FA36000001AAAD2 /* Build configuration list for PBXNativeTarget "slapssTests" */;
+			buildConfigurationList = A100000A2FA3505E001AAAD2 /* Build configuration list for PBXNativeTarget "slapssTests" */;
 			buildPhases = (
-				183718032FA36000001AAAD2 /* Sources */,
-				183718042FA36000001AAAD2 /* Frameworks */,
-				183718052FA36000001AAAD2 /* Resources */,
+				A10000032FA3505E001AAAD2 /* Sources */,
+				A10000042FA3505E001AAAD2 /* Frameworks */,
+				A10000052FA3505E001AAAD2 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				183718072FA36000001AAAD2 /* PBXTargetDependency */,
+				A10000072FA3505E001AAAD2 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				183718022FA36000001AAAD2 /* slapssTests */,
+				A10000022FA3505E001AAAD2 /* slapssTests */,
 			);
 			name = slapssTests;
 			packageProductDependencies = (
 			);
 			productName = slapssTests;
-			productReference = 183718012FA36000001AAAD2 /* slapssTests.xctest */;
+			productReference = A10000012FA3505E001AAAD2 /* slapssTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
@@ -144,7 +144,7 @@
 					183717C52FA3505E001AAAD2 = {
 						CreatedOnToolsVersion = 26.4.1;
 					};
-					183718082FA36000001AAAD2 = {
+					A100000B2FA3505E001AAAD2 = {
 						CreatedOnToolsVersion = 26.4.1;
 						TestTargetID = 183717C52FA3505E001AAAD2;
 					};
@@ -167,7 +167,7 @@
 			projectRoot = "";
 			targets = (
 				183717C52FA3505E001AAAD2 /* slapss */,
-				183718082FA36000001AAAD2 /* slapssTests */,
+				A100000B2FA3505E001AAAD2 /* slapssTests */,
 			);
 		};
 /* End PBXProject section */
@@ -180,7 +180,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		183718052FA36000001AAAD2 /* Resources */ = {
+		A10000052FA3505E001AAAD2 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -197,7 +197,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		183718032FA36000001AAAD2 /* Sources */ = {
+		A10000032FA3505E001AAAD2 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -207,10 +207,10 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		183718072FA36000001AAAD2 /* PBXTargetDependency */ = {
+		A10000072FA3505E001AAAD2 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 183717C52FA3505E001AAAD2 /* slapss */;
-			targetProxy = 183718062FA36000001AAAD2 /* PBXContainerItemProxy */;
+			targetProxy = A10000062FA3505E001AAAD2 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -435,12 +435,11 @@
 			};
 			name = Release;
 		};
-		183718092FA36000001AAAD2 /* Debug */ = {
+		A10000082FA3505E001AAAD2 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = S2RH54MMT3;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cancetin.slapssTests;
@@ -454,12 +453,11 @@
 			};
 			name = Debug;
 		};
-		1837180A2FA36000001AAAD2 /* Release */ = {
+		A10000092FA3505E001AAAD2 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = S2RH54MMT3;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cancetin.slapssTests;
@@ -494,11 +492,11 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		1837180B2FA36000001AAAD2 /* Build configuration list for PBXNativeTarget "slapssTests" */ = {
+		A100000A2FA3505E001AAAD2 /* Build configuration list for PBXNativeTarget "slapssTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				183718092FA36000001AAAD2 /* Debug */,
-				1837180A2FA36000001AAAD2 /* Release */,
+				A10000082FA3505E001AAAD2 /* Debug */,
+				A10000092FA3505E001AAAD2 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
