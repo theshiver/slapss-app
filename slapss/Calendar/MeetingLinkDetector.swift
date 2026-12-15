@@ -8,19 +8,87 @@
 
 import Foundation
 
+/// Supported video conferencing providers identified strictly from a parsed
+/// HTTPS URL's host. Shared across link detection, alert UI badging, and
+/// URL opening so every surface enforces the exact same allowlist.
+nonisolated enum MeetingProvider: Equatable {
+    case zoom
+    case teams
+    case teamsLive
+    case googleMeet
+    case webex
+    case whereby
+    case around
+    case telemost
+
+    /// Resolves a URL to a trusted meeting provider, or returns `nil` if the
+    /// URL is not `https`, carries userinfo (`user`/`password`), or does not
+    /// match the strict host allowlist.
+    static func resolve(_ url: URL) -> MeetingProvider? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              let rawHost = components.host,
+              !rawHost.isEmpty
+        else { return nil }
+
+        let lowercased = rawHost.lowercased()
+        let host = lowercased.hasSuffix(".") ? String(lowercased.dropLast()) : lowercased
+        guard !host.isEmpty else { return nil }
+
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy(isValidHostLabel) else { return nil }
+
+        if matchesDomainOrSubdomain(host, root: "zoom.us") { return .zoom }
+        if host == "teams.microsoft.com" { return .teams }
+        if host == "teams.live.com" { return .teamsLive }
+        if host == "meet.google.com" { return .googleMeet }
+        if matchesDomainOrSubdomain(host, root: "webex.com") { return .webex }
+        if matchesDomainOrSubdomain(host, root: "whereby.com") { return .whereby }
+        if host == "meet.around.co" { return .around }
+        if labels.count >= 3,
+           labels.first == "telemost",
+           labels[labels.count - 2] == "yandex",
+           (labels.last == "ru" || labels.last == "com") {
+            return .telemost
+        }
+
+        return nil
+    }
+
+    private static func matchesDomainOrSubdomain(_ host: String, root: String) -> Bool {
+        host == root || host.hasSuffix("." + root)
+    }
+
+    private static func isValidHostLabel(_ label: Substring) -> Bool {
+        guard !label.isEmpty,
+              let first = label.first, first != "-",
+              let last = label.last, last != "-"
+        else { return false }
+
+        return label.utf8.allSatisfy { byte in
+            (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
+                || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+                || byte == UInt8(ascii: "-")
+        }
+    }
+}
+
 enum MeetingLinkDetector {
     /// Ordered patterns. First match wins. Each pattern matches the full URL
     /// including its host so we extract the original link rather than reconstructing.
+    /// `MeetingProvider.resolve(_:)` remains the authoritative validation gate.
     private static let patterns: [(name: String, regex: NSRegularExpression)] = {
         let raws: [(String, String)] = [
-            ("Zoom",  #"https?://[a-zA-Z0-9.-]*zoom\.us/[^\s<>"]+"#),
-            ("Teams", #"https?://teams\.microsoft\.com/[^\s<>"]+"#),
-            ("Teams Live", #"https?://teams\.live\.com/[^\s<>"]+"#),
-            ("Meet",  #"https?://meet\.google\.com/[^\s<>"]+"#),
-            ("Webex", #"https?://[a-zA-Z0-9.-]*webex\.com/[^\s<>"]+"#),
-            ("Whereby", #"https?://[a-zA-Z0-9.-]*whereby\.com/[^\s<>"]+"#),
-            ("Around", #"https?://meet\.around\.co/[^\s<>"]+"#),
-            ("Telemost", #"https?://telemost\.(?:[a-zA-Z0-9-]+\.)*yandex\.(?:ru|com)/[^\s<>"]+"#),
+            ("Zoom",       #"https?://(?:[a-zA-Z0-9-]+\.)*zoom\.us\.?/[^\s<>"]+"#),
+            ("Teams",      #"https?://teams\.microsoft\.com\.?/[^\s<>"]+"#),
+            ("Teams Live", #"https?://teams\.live\.com\.?/[^\s<>"]+"#),
+            ("Meet",       #"https?://meet\.google\.com\.?/[^\s<>"]+"#),
+            ("Webex",      #"https?://(?:[a-zA-Z0-9-]+\.)*webex\.com\.?/[^\s<>"]+"#),
+            ("Whereby",    #"https?://(?:[a-zA-Z0-9-]+\.)*whereby\.com\.?/[^\s<>"]+"#),
+            ("Around",     #"https?://meet\.around\.co\.?/[^\s<>"]+"#),
+            ("Telemost",   #"https?://telemost\.(?:[a-zA-Z0-9-]+\.)*yandex\.(?:ru|com)\.?/[^\s<>"]+"#),
         ]
         return raws.compactMap { name, raw in
             guard let regex = try? NSRegularExpression(pattern: raw, options: [.caseInsensitive]) else {
@@ -50,12 +118,21 @@ enum MeetingLinkDetector {
                 // Strip trailing punctuation that often gets glued to URLs
                 // when parsing email-style descriptions.
                 let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:)]"))
-                guard let url = URL(string: cleaned),
+                guard let url = URL(string: upgradingToHTTPS(cleaned)),
+                      MeetingProvider.resolve(url) != nil,
                       !assetExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 return url
             }
         }
         return nil
+    }
+
+    /// Some invitations still carry a plain `http://` join link. Every provider
+    /// here serves https on the same host, so upgrade the link rather than drop
+    /// it: `MeetingProvider.resolve` accepts https only.
+    private static func upgradingToHTTPS(_ link: String) -> String {
+        guard link.lowercased().hasPrefix("http://") else { return link }
+        return "https://" + link.dropFirst("http://".count)
     }
 
     // MARK: - Click-protection wrappers

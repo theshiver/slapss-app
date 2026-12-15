@@ -55,7 +55,7 @@ final class MeetingURLOpenerTests: XCTestCase {
 
     func testGoogleMeetReplacesExistingAuthUserAndPreservesOtherQueryItems() throws {
         let url = try makeURL("https://meet.google.com/abc-defg-hij?foo=bar&authuser=0")
-        let result = MeetingURLOpener.applyAuthUserIfNeeded(url, authUser: "user@example.com")
+        let result = MeetingURLOpener.applyAuthUserIfNeeded(url, provider: .googleMeet, authUser: "user@example.com")
         let components = try XCTUnwrap(URLComponents(url: result, resolvingAgainstBaseURL: false))
 
         XCTAssertEqual(
@@ -67,11 +67,63 @@ final class MeetingURLOpenerTests: XCTestCase {
         )
     }
 
-    func testGoogleMeetDoesNotAppendAuthUserForCraftedHosts() throws {
+    func testGoogleMeetOpensInChromeMeetAppWhenEnabled() throws {
+        let url = try makeURL("https://meet.google.com/abc-defg-hij")
+        var chromeAppURL: URL?
+        var openedURL: URL?
+
+        MeetingURLOpener.open(
+            url,
+            authUser: "1",
+            canOpenDeepLink: { _ in
+                XCTFail("Google Meet URL should not check Teams deep-link handler")
+                return false
+            },
+            openInChromeMeetApp: {
+                chromeAppURL = $0
+                return true
+            },
+            openURL: { openedURL = $0 }
+        )
+
+        XCTAssertEqual(chromeAppURL?.absoluteString, "https://meet.google.com/abc-defg-hij?authuser=1")
+        XCTAssertNil(openedURL, "Should not also open in default browser when Chrome Meet app handles it")
+    }
+
+    func testGoogleMeetDoesNotAppendAuthUserForNonMeetProviders() throws {
+        let nonMeetURLs = [
+            "https://zoom.us/j/123456789",
+            "https://acme.webex.com/meet/jane",
+            "https://whereby.com/jane",
+        ]
+
+        for raw in nonMeetURLs {
+            let url = try makeURL(raw)
+            var checkedChromeMeet = false
+            var openedURL: URL?
+
+            MeetingURLOpener.open(
+                url,
+                authUser: "user@example.com",
+                canOpenDeepLink: { _ in false },
+                openInChromeMeetApp: { _ in
+                    checkedChromeMeet = true
+                    return true
+                },
+                openURL: { openedURL = $0 }
+            )
+
+            XCTAssertFalse(checkedChromeMeet, "Should not invoke Chrome Meet app for non-Meet URL: \(raw)")
+            XCTAssertEqual(openedURL, url, "Should not append authuser to non-Meet URL: \(raw)")
+        }
+    }
+
+    func testRejectsCraftedGoogleMeetLookalikeHostsWithoutOpening() throws {
         let craftedURLs = [
             "https://meet.google.com.example-zoom.us/j/123",
             "https://evil-meet.google.com/abc-defg-hij",
             "https://sub.meet.google.com/abc-defg-hij",
+            "https://meet.google.com@evil.com/abc-defg-hij",
             "https://example.com/meet.google.com/abc-defg-hij",
         ]
 
@@ -86,7 +138,7 @@ final class MeetingURLOpenerTests: XCTestCase {
                 openURL: { openedURL = $0 }
             )
 
-            XCTAssertEqual(openedURL, url, "Should not append authuser to crafted URL: \(raw)")
+            XCTAssertNil(openedURL, "Should reject crafted lookalike URL without opening: \(raw)")
         }
     }
 
@@ -172,7 +224,33 @@ final class MeetingURLOpenerTests: XCTestCase {
         XCTAssertEqual(openedURL, url)
     }
 
-    func testCraftedURLsWithTeamsInPathQueryOrHostSubstringDoNotRewriteToMSTeams() throws {
+    func testNonTeamsProviderURLsWithTeamsInPathOrQueryDoNotRewriteToMSTeams() throws {
+        let nonTeamsURLs = [
+            "https://zoom.us/j/123?next=https://teams.microsoft.com/l/meetup-join/123",
+            "https://zoom.us/j/123?next=https://teams.live.com/meet/123",
+            "https://acme.webex.com/teams.microsoft.com/l/meetup-join/123",
+        ]
+
+        for raw in nonTeamsURLs {
+            let url = try makeURL(raw)
+            var checkedDeepLink = false
+            var openedURL: URL?
+
+            MeetingURLOpener.open(
+                url,
+                canOpenDeepLink: { _ in
+                    checkedDeepLink = true
+                    return true
+                },
+                openURL: { openedURL = $0 }
+            )
+
+            XCTAssertFalse(checkedDeepLink, "Should not rewrite non-Teams URL to msteams: \(raw)")
+            XCTAssertEqual(openedURL, url, "Should open original https URL unchanged: \(raw)")
+        }
+    }
+
+    func testRejectsCraftedTeamsLookalikeHostsWithoutOpening() throws {
         let craftedURLs = [
             "https://example.com/teams.microsoft.com/l/meetup-join/123",
             "https://example.com/join?next=https://teams.microsoft.com/l/meetup-join/123",
@@ -196,7 +274,7 @@ final class MeetingURLOpenerTests: XCTestCase {
             )
 
             XCTAssertFalse(checkedDeepLink, "Should not rewrite crafted URL to msteams: \(raw)")
-            XCTAssertEqual(openedURL, url, "Should open original https URL unchanged: \(raw)")
+            XCTAssertNil(openedURL, "Should reject crafted untrusted host without opening: \(raw)")
         }
     }
 
