@@ -97,11 +97,13 @@ final class MSALClient: NSObject {
     func signIn() async throws {
         guard isConfigured else { throw SignInError.notConfigured }
 
-        let codeVerifier = Self.generateCodeVerifier()
+        let codeVerifier = try Self.generateCodeVerifier()
         let codeChallenge = Self.computeCodeChallenge(verifier: codeVerifier)
+        let state = try Self.generateRandomToken()
 
-        let authURL = buildAuthorizeURL(codeChallenge: codeChallenge)
+        let authURL = buildAuthorizeURL(codeChallenge: codeChallenge, state: state)
         let callbackURL = try await presentAuthSession(url: authURL)
+        try validateCallback(callbackURL, expectedState: state)
 
         guard let code = extractAuthorizationCode(from: callbackURL) else {
             // The redirect might carry an OAuth error — surface it.
@@ -162,10 +164,17 @@ final class MSALClient: NSObject {
 
     // MARK: - PKCE
 
-    private static func generateCodeVerifier() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+    private static func generateRandomToken(byteCount: Int = 32) throws -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw SignInError.unknown("Couldn't generate secure random bytes (OSStatus \(status)).")
+        }
         return Data(bytes).base64URLEncodedString()
+    }
+
+    private static func generateCodeVerifier() throws -> String {
+        try generateRandomToken()
     }
 
     private static func computeCodeChallenge(verifier: String) -> String {
@@ -175,7 +184,7 @@ final class MSALClient: NSObject {
 
     // MARK: - URL building
 
-    private func buildAuthorizeURL(codeChallenge: String) -> URL {
+    private func buildAuthorizeURL(codeChallenge: String, state: String) -> URL {
         let endpoint = MSALConfig.authorityURL.appendingPathComponent("oauth2/v2.0/authorize")
         var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
         // offline_access is required to receive a refresh_token for silent renewal.
@@ -188,9 +197,28 @@ final class MSALClient: NSObject {
             URLQueryItem(name: "scope", value: scope),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
+            URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "prompt", value: "select_account"),
         ]
         return components.url!
+    }
+
+    private func validateCallback(_ url: URL, expectedState: String) throws {
+        guard !expectedState.isEmpty,
+              let expected = URLComponents(string: MSALConfig.redirectURI),
+              let expectedScheme = expected.scheme,
+              let actual = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let actualScheme = actual.scheme,
+              actualScheme.caseInsensitiveCompare(expectedScheme) == .orderedSame,
+              actual.host?.lowercased() == expected.host?.lowercased(),
+              actual.path == expected.path else {
+            throw SignInError.invalidCallback
+        }
+
+        let stateItems = actual.queryItems?.filter { $0.name == "state" } ?? []
+        guard stateItems.count == 1, stateItems[0].value == expectedState else {
+            throw SignInError.invalidCallback
+        }
     }
 
     private func extractAuthorizationCode(from url: URL) -> String? {

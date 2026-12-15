@@ -73,11 +73,13 @@ final class GoogleOAuthClient: NSObject {
     func signIn() async throws {
         guard isConfigured else { throw SignInError.notConfigured }
 
-        let codeVerifier = Self.generateCodeVerifier()
+        let codeVerifier = try Self.generateCodeVerifier()
         let codeChallenge = Self.computeCodeChallenge(verifier: codeVerifier)
+        let state = try Self.generateRandomToken()
 
-        let authURL = buildAuthorizeURL(codeChallenge: codeChallenge)
+        let authURL = buildAuthorizeURL(codeChallenge: codeChallenge, state: state)
         let callbackURL = try await presentAuthSession(url: authURL)
+        try validateCallback(callbackURL, expectedState: state)
 
         guard let code = extractAuthorizationCode(from: callbackURL) else {
             if let oauthError = extractOAuthError(from: callbackURL) {
@@ -144,10 +146,17 @@ final class GoogleOAuthClient: NSObject {
         return .unknown(nsError.localizedDescription)
     }
 
-    private static func generateCodeVerifier() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+    private static func generateRandomToken(byteCount: Int = 32) throws -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw SignInError.unknown("Couldn't generate secure random bytes (OSStatus \(status)).")
+        }
         return Data(bytes).base64URLEncodedString()
+    }
+
+    private static func generateCodeVerifier() throws -> String {
+        try generateRandomToken()
     }
 
     private static func computeCodeChallenge(verifier: String) -> String {
@@ -155,7 +164,7 @@ final class GoogleOAuthClient: NSObject {
         return Data(digest).base64URLEncodedString()
     }
 
-    private func buildAuthorizeURL(codeChallenge: String) -> URL {
+    private func buildAuthorizeURL(codeChallenge: String, state: String) -> URL {
         var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         components.queryItems = [
             URLQueryItem(name: "client_id", value: GoogleOAuthConfig.clientID),
@@ -164,10 +173,29 @@ final class GoogleOAuthClient: NSObject {
             URLQueryItem(name: "scope", value: GoogleOAuthConfig.scopes.joined(separator: " ")),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
+            URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "access_type", value: "offline"),
             URLQueryItem(name: "prompt", value: "select_account consent"),
         ]
         return components.url!
+    }
+
+    private func validateCallback(_ url: URL, expectedState: String) throws {
+        guard !expectedState.isEmpty,
+              let expected = URLComponents(string: GoogleOAuthConfig.redirectURI),
+              let expectedScheme = expected.scheme,
+              let actual = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let actualScheme = actual.scheme,
+              actualScheme.caseInsensitiveCompare(expectedScheme) == .orderedSame,
+              actual.host?.lowercased() == expected.host?.lowercased(),
+              actual.path == expected.path else {
+            throw SignInError.invalidCallback
+        }
+
+        let stateItems = actual.queryItems?.filter { $0.name == "state" } ?? []
+        guard stateItems.count == 1, stateItems[0].value == expectedState else {
+            throw SignInError.invalidCallback
+        }
     }
 
     private func extractAuthorizationCode(from url: URL) -> String? {
