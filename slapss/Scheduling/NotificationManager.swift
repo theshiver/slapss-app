@@ -125,7 +125,8 @@ enum NotificationManager {
     /// Cancels pending lead and reminder notifications in a single batched
     /// `UNUserNotificationCenter` IPC call. No-op when both lists are empty.
     static func cancelNotifications(leadIDs: [String], reminderIDs: [String]) {
-        let identifiers = leadIDs.map(leadIdentifier(forID:)) + reminderIDs.map(reminderIdentifier(forID:))
+        let identifiers = leadIDs.map { leadIdentifier(forID: $0) }
+            + reminderIDs.map { reminderIdentifier(forID: $0) }
         guard !identifiers.isEmpty else { return }
         UNUserNotificationCenter.current().removePendingNotificationRequests(
             withIdentifiers: identifiers
@@ -144,11 +145,11 @@ enum NotificationManager {
         reminderIdentifier(forID: reminder.id)
     }
 
-    private static func leadIdentifier(forID id: String) -> String {
+    private nonisolated static func leadIdentifier(forID id: String) -> String {
         "slapss.lead.\(id)"
     }
 
-    private static func reminderIdentifier(forID id: String) -> String {
+    private nonisolated static func reminderIdentifier(forID id: String) -> String {
         "slapss.reminder.\(id)"
     }
 }

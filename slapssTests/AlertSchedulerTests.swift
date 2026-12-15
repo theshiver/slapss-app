@@ -51,6 +51,9 @@ final class AlertSchedulerTests: XCTestCase {
 
     private var suiteName: String!
     private var defaults: UserDefaults!
+    private var retainedSettings: AppSettings?
+    private var retainedAggregator: CalendarAggregator?
+    private var retainedLM: LocalizationManager?
 
     override func setUp() {
         super.setUp()
@@ -59,6 +62,9 @@ final class AlertSchedulerTests: XCTestCase {
     }
 
     override func tearDown() {
+        retainedSettings = nil
+        retainedAggregator = nil
+        retainedLM = nil
         defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
         suiteName = nil
@@ -106,6 +112,9 @@ final class AlertSchedulerTests: XCTestCase {
         let mock = MockNotificationBackend()
         let scheduler = AlertScheduler(notifications: mock.backend)
         scheduler.attach(aggregator: aggregator, settings: settings, lm: lm)
+        retainedSettings = settings
+        retainedAggregator = aggregator
+        retainedLM = lm
         return (scheduler, aggregator, settings, mock)
     }
 

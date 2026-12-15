@@ -42,8 +42,8 @@ final class AlertScheduler: ObservableObject {
 
     private let notifications: NotificationBackend
 
-    init(notifications: NotificationBackend = .live) {
-        self.notifications = notifications
+    init(notifications: NotificationBackend? = nil) {
+        self.notifications = notifications ?? .live
     }
 
     /// Per-meeting timers for the lead-time notification (we keep these even
