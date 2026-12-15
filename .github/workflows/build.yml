@@ -10,6 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build (unsigned)
@@ -18,7 +21,9 @@ jobs:
     # silently ignore, producing a wall of actor-isolation errors.
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Select newest Xcode
         run: |
@@ -36,6 +41,21 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild build \
+            -project slapss.xcodeproj \
+            -scheme slapss \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | { command -v xcbeautify >/dev/null && xcbeautify || cat; }
+        env:
+          NSUnbufferedIO: YES
+
+      - name: Test
+        run: |
+          set -o pipefail
+          xcodebuild test \
             -project slapss.xcodeproj \
             -scheme slapss \
             -destination 'platform=macOS' \
