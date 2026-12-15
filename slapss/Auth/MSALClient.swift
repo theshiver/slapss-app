@@ -75,6 +75,8 @@ final class MSALClient: NSObject {
 
     private var tokens: Tokens?
     private var session: ASWebAuthenticationSession?
+    private var inFlightRefreshTask: Task<String, Error>?
+    private var authGeneration: UInt64 = 0
 
     private let keychainService = "com.cancetin.slapss.msauth"
     private let keychainAccount = "tokens"
@@ -91,11 +93,15 @@ final class MSALClient: NSObject {
 
     var isConfigured: Bool { !MSALConfig.isPlaceholder }
     var isSignedIn: Bool { tokens != nil }
+    var currentAccessToken: String? { tokens?.accessToken }
 
     // MARK: - Sign in / out
 
     func signIn() async throws {
         guard isConfigured else { throw SignInError.notConfigured }
+        authGeneration &+= 1
+        inFlightRefreshTask?.cancel()
+        inFlightRefreshTask = nil
 
         let codeVerifier = Self.generateCodeVerifier()
         let codeChallenge = Self.computeCodeChallenge(verifier: codeVerifier)
@@ -125,6 +131,10 @@ final class MSALClient: NSObject {
     }
 
     func signOut() async throws {
+        authGeneration &+= 1
+        inFlightRefreshTask?.cancel()
+        inFlightRefreshTask = nil
+
         try? deleteTokens()
         try? deleteUsername()
         tokens = nil
@@ -134,19 +144,45 @@ final class MSALClient: NSObject {
     // MARK: - Silent token
 
     /// Returns a fresh access token. If the cached token has fewer than 60s
-    /// of life left, refreshes it via the refresh_token grant.
-    func acquireTokenSilently() async throws -> String {
+    /// of life left, refreshes it via the refresh_token grant. Concurrent
+    /// callers share a single in-flight refresh request.
+    func acquireTokenSilently(forceRefresh: Bool = false, failedToken: String? = nil) async throws -> String {
         guard let cached = tokens else { throw SignInError.noRefreshToken }
 
-        if cached.expiresAt > Date().addingTimeInterval(60) {
+        if let failedToken,
+           cached.accessToken != failedToken,
+           cached.expiresAt > Date().addingTimeInterval(60) {
             return cached.accessToken
         }
 
+        if !forceRefresh, cached.expiresAt > Date().addingTimeInterval(60) {
+            return cached.accessToken
+        }
+
+        if let existingTask = inFlightRefreshTask {
+            return try await existingTask.value
+        }
+
         guard let refreshToken = cached.refreshToken else { throw SignInError.noRefreshToken }
-        let refreshed = try await refreshTokens(refreshToken: refreshToken)
-        try saveTokens(refreshed)
-        self.tokens = refreshed
-        return refreshed.accessToken
+        let generation = authGeneration
+        let task = Task<String, Error> { @MainActor [weak self] in
+            guard let self else { throw SignInError.noRefreshToken }
+            defer {
+                if self.authGeneration == generation {
+                    self.inFlightRefreshTask = nil
+                }
+            }
+            let refreshed = try await self.refreshTokens(refreshToken: refreshToken)
+            try Task.checkCancellation()
+            guard self.authGeneration == generation, self.tokens != nil else {
+                throw SignInError.noRefreshToken
+            }
+            try self.saveTokens(refreshed)
+            self.tokens = refreshed
+            return refreshed.accessToken
+        }
+        inFlightRefreshTask = task
+        return try await task.value
     }
 
     // MARK: - Error classification (kept for source-compat with previous API)
@@ -260,15 +296,21 @@ final class MSALClient: NSObject {
 
     private func refreshTokens(refreshToken: String) async throws -> Tokens {
         let scope = (MSALConfig.scopes + ["offline_access"]).joined(separator: " ")
-        return try await postTokenRequest(body: [
-            "client_id": MSALConfig.clientID,
-            "scope": scope,
-            "refresh_token": refreshToken,
-            "grant_type": "refresh_token",
-        ])
+        return try await postTokenRequest(
+            body: [
+                "client_id": MSALConfig.clientID,
+                "scope": scope,
+                "refresh_token": refreshToken,
+                "grant_type": "refresh_token",
+            ],
+            existingRefreshToken: refreshToken
+        )
     }
 
-    private func postTokenRequest(body: [String: String]) async throws -> Tokens {
+    private func postTokenRequest(
+        body: [String: String],
+        existingRefreshToken: String? = nil
+    ) async throws -> Tokens {
         let url = MSALConfig.authorityURL.appendingPathComponent("oauth2/v2.0/token")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -292,7 +334,7 @@ final class MSALClient: NSObject {
         let decoded = try JSONDecoder().decode(Response.self, from: data)
         return Tokens(
             accessToken: decoded.access_token,
-            refreshToken: decoded.refresh_token,
+            refreshToken: decoded.refresh_token ?? existingRefreshToken,
             expiresAt: Date().addingTimeInterval(TimeInterval(decoded.expires_in))
         )
     }
