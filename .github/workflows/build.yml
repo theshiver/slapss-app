@@ -46,3 +46,18 @@ jobs:
             | { command -v xcbeautify >/dev/null && xcbeautify || cat; }
         env:
           NSUnbufferedIO: YES
+
+      - name: Test
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project slapss.xcodeproj \
+            -scheme slapss \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | { command -v xcbeautify >/dev/null && xcbeautify || cat; }
+        env:
+          NSUnbufferedIO: YES

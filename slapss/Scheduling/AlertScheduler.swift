@@ -23,11 +23,41 @@ final class AlertScheduler: ObservableObject {
 
     private let overlayController = OverlayWindowController()
 
+    /// Injectable seam over `NotificationManager` so unit tests can assert exact
+    /// scheduling and batched cancellation IPC counts without touching
+    /// `UNUserNotificationCenter`.
+    struct NotificationBackend {
+        var scheduleLead: (_ meeting: MeetingEvent, _ fireDate: Date, _ body: String, _ joinURL: URL?) -> Void
+        var scheduleReminder: (_ reminder: MeetingEvent, _ fireDate: Date, _ body: String) -> Void
+        var cancelNotifications: (_ leadIDs: [String], _ reminderIDs: [String]) -> Void
+        var cancelAll: () -> Void
+
+        static let live = NotificationBackend(
+            scheduleLead: { NotificationManager.scheduleLeadNotification(for: $0, at: $1, body: $2, joinURL: $3) },
+            scheduleReminder: { NotificationManager.scheduleReminderNotification(for: $0, at: $1, body: $2) },
+            cancelNotifications: { NotificationManager.cancelNotifications(leadIDs: $0, reminderIDs: $1) },
+            cancelAll: { NotificationManager.cancelAll() }
+        )
+    }
+
+    private let notifications: NotificationBackend
+
+    init(notifications: NotificationBackend = .live) {
+        self.notifications = notifications
+    }
+
     /// Per-meeting timers for the lead-time notification (we keep these even
     /// though UN handles delivery — to support cancel-on-dismiss).
     private var leadTimers: [String: Timer] = [:]
     /// Per-meeting timers for the full-screen alert.
     private var startTimers: [String: Timer] = [:]
+    /// Meeting IDs that currently have an active OS lead notification scheduled.
+    /// Intentionally NOT cleared when `scheduledEffectiveStart` is wiped so
+    /// runtime filter changes still cancel already-scheduled OS notifications.
+    private var scheduledLeadNotificationIDs: Set<String> = []
+    /// Reminder IDs that currently have an active OS reminder notification
+    /// scheduled (`effectiveStart > now`). Same lifetime rules as above.
+    private var scheduledReminderNotificationIDs: Set<String> = []
     /// Per-meeting effective start time we last scheduled against. Used to
     /// short-circuit `reschedule` when nothing relevant changed for a given
     /// meeting — without this, every aggregator emission cancelled and
@@ -102,6 +132,10 @@ final class AlertScheduler: ObservableObject {
         self.settings = settings
         self.lm = lm
 
+        // Clear any stale pending notifications left over from a prior launch
+        // before we begin tracking scheduled notification IDs in memory.
+        notifications.cancelAll()
+
         // @Published on @MainActor classes emits on the main thread when
         // mutated from MainActor context. We use assumeIsolated to satisfy
         // strict concurrency without spawning a Task.
@@ -150,6 +184,9 @@ final class AlertScheduler: ObservableObject {
 
         settings.$onlyAcceptedMeetings
             .dropFirst()
+            // @Published emits in willSet; hop one runloop turn so
+            // reschedule reads the new value, not the old one.
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, let agg = self.aggregator else { return }
@@ -233,7 +270,7 @@ final class AlertScheduler: ObservableObject {
 
     // MARK: - Scheduling core
 
-    private func reschedule(for meetings: [MeetingEvent]) {
+    func reschedule(for meetings: [MeetingEvent]) {
         // An overlay left up while the Mac slept (or unattended) outlives its
         // meeting: the staleness checks in `fireMeetingStart` only run when an
         // overlay opens, so nothing else ever closed it. Reminders are exempt,
@@ -246,6 +283,8 @@ final class AlertScheduler: ObservableObject {
 
         let currentIds = Set(meetings.map(\.id))
         let droppedIds = Set(scheduledEffectiveStart.keys).subtracting(currentIds)
+        var leadIDsToCancel: [String] = []
+        var reminderIDsToCancel: [String] = []
 
         // Cancel timers for meetings that fell out of the window.
         for (id, timer) in leadTimers where !currentIds.contains(id) {
@@ -256,17 +295,16 @@ final class AlertScheduler: ObservableObject {
             timer.invalidate()
             startTimers.removeValue(forKey: id)
         }
-        // Cancel pending UN notifications (both meeting-lead and reminder-due)
-        // for items that fell out — typically because the user completed the
-        // reminder in Reminders.app or the meeting moved out of the 24h window.
-        for id in droppedIds {
-            let dummy = MeetingEvent(
-                id: id, title: "", startDate: .distantPast, endDate: .distantPast,
-                location: nil, rawDetails: "", calendarTitle: "",
-                calendarColor: nil, source: .eventKit, attendees: []
-            )
-            NotificationManager.cancelLeadNotification(for: dummy)
-            NotificationManager.cancelReminderNotification(for: dummy)
+        // Collect pending UN notifications (both meeting-lead and reminder-due)
+        // for tracked items that fell out — typically because the user completed
+        // the reminder in Reminders.app or the meeting moved out of the 24h window.
+        for id in scheduledLeadNotificationIDs.subtracting(currentIds) {
+            scheduledLeadNotificationIDs.remove(id)
+            leadIDsToCancel.append(id)
+        }
+        for id in scheduledReminderNotificationIDs.subtracting(currentIds) {
+            scheduledReminderNotificationIDs.remove(id)
+            reminderIDsToCancel.append(id)
         }
         // Drop cached schedule state for items that fell out so a future
         // re-add doesn't get short-circuited.
@@ -303,14 +341,14 @@ final class AlertScheduler: ObservableObject {
             // scheduler-only). Reminders have no RSVP and are never filtered.
             if onlyAccepted && !meeting.isReminder
                 && (meeting.rsvp == .tentative || meeting.rsvp == .declined) {
-                cancelScheduling(for: meeting)
+                cancelScheduling(for: meeting, leadIDsToCancel: &leadIDsToCancel)
                 continue
             }
 
             // Keyword filter ("Lunch", "PTO"): same treatment as the RSVP
             // filter above — no overlay, no lead notification, still listed.
             if !meeting.isReminder && settings?.isAlertExcluded(title: meeting.title) == true {
-                cancelScheduling(for: meeting)
+                cancelScheduling(for: meeting, leadIDsToCancel: &leadIDsToCancel)
                 continue
             }
 
@@ -357,19 +395,34 @@ final class AlertScheduler: ObservableObject {
             }
 
             if meeting.isReminder {
-                // Always schedule the UN notification at the due time.
-                NotificationManager.cancelReminderNotification(for: meeting)
-                let body = lm?["notification.reminderBody"] ?? "Reminder due now"
-                NotificationManager.scheduleReminderNotification(for: meeting, at: effectiveStart, body: body)
+                // Schedule the UN notification at the due time when still in
+                // the future (matching NotificationManager's guard).
+                if effectiveStart > now {
+                    let body = lm?["notification.reminderBody"] ?? "Reminder due now"
+                    notifications.scheduleReminder(meeting, effectiveStart, body)
+                    scheduledReminderNotificationIDs.insert(meeting.id)
+                } else if scheduledReminderNotificationIDs.remove(meeting.id) != nil {
+                    reminderIDsToCancel.append(meeting.id)
+                }
                 // Additionally schedule the overlay timer when the feature is on.
                 if showReminderOverlay {
                     scheduleReminderStart(for: meeting, effectiveStart: effectiveStart, now: now)
                 }
             } else {
-                scheduleLead(for: meeting, effectiveStart: effectiveStart, leadMinutes: leadMinutes, now: now)
+                scheduleLead(
+                    for: meeting,
+                    effectiveStart: effectiveStart,
+                    leadMinutes: leadMinutes,
+                    now: now,
+                    leadIDsToCancel: &leadIDsToCancel
+                )
                 scheduleStart(for: meeting, effectiveStart: effectiveStart, overlayLeadSeconds: overlayLeadSeconds, now: now)
             }
             scheduledEffectiveStart[meeting.id] = effectiveStart
+        }
+
+        if !leadIDsToCancel.isEmpty || !reminderIDsToCancel.isEmpty {
+            notifications.cancelNotifications(leadIDsToCancel, reminderIDsToCancel)
         }
     }
 
@@ -377,29 +430,47 @@ final class AlertScheduler: ObservableObject {
     /// notification for a meeting we're intentionally excluding (e.g. filtered
     /// out by "only accepted meetings"). Without this, toggling the filter on
     /// at runtime would leave an already-scheduled timer alive.
-    private func cancelScheduling(for meeting: MeetingEvent) {
+    private func cancelScheduling(for meeting: MeetingEvent, leadIDsToCancel: inout [String]) {
         leadTimers[meeting.id]?.invalidate()
         leadTimers.removeValue(forKey: meeting.id)
         startTimers[meeting.id]?.invalidate()
         startTimers.removeValue(forKey: meeting.id)
         scheduledEffectiveStart.removeValue(forKey: meeting.id)
         pendingAlerts.removeAll(where: { $0.id == meeting.id })
-        NotificationManager.cancelLeadNotification(for: meeting)
+        if scheduledLeadNotificationIDs.remove(meeting.id) != nil {
+            leadIDsToCancel.append(meeting.id)
+        }
     }
 
-    private func scheduleLead(for meeting: MeetingEvent, effectiveStart: Date, leadMinutes: Int, now: Date) {
-        // Cancel any existing lead timer + notification (settings may have changed).
+    private func scheduleLead(
+        for meeting: MeetingEvent,
+        effectiveStart: Date,
+        leadMinutes: Int,
+        now: Date,
+        leadIDsToCancel: inout [String]
+    ) {
+        // Cancel any existing lead timer (settings may have changed).
         leadTimers[meeting.id]?.invalidate()
         leadTimers.removeValue(forKey: meeting.id)
-        NotificationManager.cancelLeadNotification(for: meeting)
 
-        guard leadMinutes > 0 else { return }
+        guard leadMinutes > 0 else {
+            if scheduledLeadNotificationIDs.remove(meeting.id) != nil {
+                leadIDsToCancel.append(meeting.id)
+            }
+            return
+        }
         let leadFireDate = effectiveStart.addingTimeInterval(-Double(leadMinutes * 60))
-        guard leadFireDate > now else { return }
+        guard leadFireDate > now else {
+            if scheduledLeadNotificationIDs.remove(meeting.id) != nil {
+                leadIDsToCancel.append(meeting.id)
+            }
+            return
+        }
 
-        // Schedule the OS-level notification (works even if the app is unfocused).
+        // Schedule (or replace) the OS-level notification (works even if the app is unfocused).
         let body = lm?.t("notification.body", meeting.startTimeString) ?? "Starts at \(meeting.startTimeString)"
-        NotificationManager.scheduleLeadNotification(for: meeting, at: leadFireDate, body: body, joinURL: meeting.joinURL)
+        notifications.scheduleLead(meeting, leadFireDate, body, meeting.joinURL)
+        scheduledLeadNotificationIDs.insert(meeting.id)
 
         // Track in-process so we can cancel on dismiss/snooze.
         let interval = leadFireDate.timeIntervalSince(now)
@@ -407,6 +478,7 @@ final class AlertScheduler: ObservableObject {
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.leadTimers.removeValue(forKey: meetingID)
+                self?.scheduledLeadNotificationIDs.remove(meetingID)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -576,7 +648,11 @@ final class AlertScheduler: ObservableObject {
         startTimers.removeValue(forKey: meeting.id)
         snoozeUntil.removeValue(forKey: meeting.id)
         pendingAlerts.removeAll(where: { $0.id == meeting.id })
-        NotificationManager.cancelLeadNotification(for: meeting)
+        let cancelLead = scheduledLeadNotificationIDs.remove(meeting.id) != nil ? [meeting.id] : []
+        let cancelReminder = scheduledReminderNotificationIDs.remove(meeting.id) != nil ? [meeting.id] : []
+        if !cancelLead.isEmpty || !cancelReminder.isEmpty {
+            notifications.cancelNotifications(cancelLead, cancelReminder)
+        }
 
         if activeAlert?.id == meeting.id {
             activeAlert = nil
