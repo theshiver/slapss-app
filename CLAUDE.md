@@ -1,64 +1,16 @@
 # Slapss — Claude Project Context
 
-macOS menu bar app (SwiftUI + AppKit hybrid). Shows meetings from macOS Calendar / Exchange and fires a full-screen overlay alert at meeting start. Distributed via App Store.
-
-Two repos:
-- `slapss-app` — macOS app (this repo). **Public**, Apache-2.0. See `CONTRIBUTING.md`.
-- `slapss-web` — marketing site on Cloudflare. **Private repo**; a push to its `main` deploys the live site. The user-facing changelog is served from it at <https://slapss-app.com/changelog.html>.
-
-`CHANGELOG.md` in this repo is the source of truth for user-facing release notes; `changelog.html` and GitHub Releases are copied from it. `ENGINEERING-LOG.md` is the separate engineering record — different audience, keep both.
-
----
-
-## Rules
-
-- **Never bump version numbers without asking Can first.** He decides the version.
-- **Release process is in `RELEASING.md`.** Follow it in order; the ordering is what keeps the App Store, the tag, the GitHub Release, and the marketing site in step.
-- **After every user-visible change, update `CHANGELOG.md` first**, then mirror it into `slapss-web/changelog.html` (separate private repo). Record the engineering detail in `ENGINEERING-LOG.md`.
-- Touch `slapss-web` only for the changelog, or when a change alters privacy, support, or feature copy (see the impact map in the workspace `CLAUDE.md`).
-
----
-
-## Architecture
-
-### Entry point
-`slapssApp.swift` — `@main`. Creates all `@StateObject`s and injects them as `environmentObject` into every scene.
-
-### Core objects (all `ObservableObject`, injected via environment)
-| Object | Responsibility |
-|---|---|
-| `CalendarAggregator` | Merges EventKit + Microsoft Graph sources, publishes `upcomingMeetings` |
-| `AppSettings` | All user preferences, persisted to UserDefaults |
-| `AlertScheduler` | Timers, watchdog, App Nap prevention, fires/queues overlays |
-| `LocalizationManager` | Runtime language switching without restart |
-| `PopoverVisibilityMonitor` | Tracks real popover open/close via NSWindow notifications |
+macOS menu bar app (SwiftUI + AppKit). Cross-repo rules (versioning, changelog order, site impact map, no-go list) live in the workspace `../CLAUDE.md`; release procedure in `RELEASING.md`.
 
 ---
 
 ## Non-obvious patterns and gotchas
 
-### The project requires Xcode 26+ — older Xcode fails with actor-isolation errors
-
-`project.pbxproj` sets `SWIFT_APPROACHABLE_CONCURRENCY = YES` and
-`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` (Swift 6.2 / Xcode 26 settings), with
-`SWIFT_VERSION = 5.0`. Every declaration is therefore implicitly `@MainActor`,
-which is why so little of this codebase carries explicit `@MainActor` annotations
-despite being almost entirely UI code.
-
-Xcode versions older than 26 do not recognise those build settings. They don't
-error on the unknown setting — they **silently ignore** it, compile everything as
-nonisolated, and then emit a wall of *"call to main actor-isolated instance
-method ... in a synchronous nonisolated context"* errors in `MeetingEvent.swift`,
-`StatusMenuController.swift`, and `AlertView.swift`. The code is not broken; the
-toolchain is too old. This is what broke the first public CI run on a `macos-15`
-runner (Xcode 16).
-
-Consequences:
-- CI must run on `macos-26` or newer. See `.github/workflows/build.yml`.
-- Don't "fix" those errors by sprinkling `@MainActor` or `nonisolated` around.
-  Check the Xcode version first.
-- If the implicit-MainActor default is ever turned off, the annotations it was
-  standing in for have to be added back by hand across the whole codebase.
+### Xcode 26+ is required: older Xcode fails with actor-isolation errors
+`project.pbxproj` sets `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` (plus `SWIFT_APPROACHABLE_CONCURRENCY = YES`, `SWIFT_VERSION = 5.0`), so every declaration is implicitly `@MainActor`. Xcode older than 26 silently ignores the setting and emits a wall of *"call to main actor-isolated ... in a synchronous nonisolated context"* errors (`MeetingEvent.swift`, `StatusMenuController.swift`, `AlertView.swift`). That broke the first public CI run on `macos-15` (Xcode 16).
+- The code is not broken, the toolchain is too old. Check the Xcode version; do not sprinkle `@MainActor` or `nonisolated`.
+- CI must stay on `macos-26` or newer (`.github/workflows/build.yml`).
+- Turning the default off means adding the annotations back by hand across the codebase.
 
 ### MenuBarExtra(.window) keeps the view graph alive permanently
 `onAppear` fires once on first popover open. `onDisappear` **never fires** on popover close — the window hides, it is not destroyed. Consequences:
@@ -85,7 +37,7 @@ A borderless `NSWindow` (`.borderless` style) cannot become key by default. `Ove
 The full-screen alert runs in a borderless `.screenSaver`-level `NSWindow`. SwiftUI `.popover`, `Menu`, system tooltips, and similar presentations can create separate system-managed windows that macOS may place behind or suppress relative to the overlay. Render expanded controls directly in `AlertView` with an in-window `.overlay` instead. The snooze dropdown follows this pattern; the attendee tooltip does too.
 
 ### Overlay motion: spin with Core Animation, don't redraw per frame
-The overlay is full-screen, possibly on several displays, so any per-frame redraw costs real CPU. The first 2.2.0 `GlowRing` recomputed and re-blurred an `AngularGradient` inside a `TimelineView` and doubled the app's CPU in the live state; spinning a fixed gradient with a `repeatForever` rotation under a mask fixed it. `MeshBackground`'s `TimelineView` is the one deliberate per-frame redraw (20 fps, paused under Reduce Motion). Measure with the demo overlay before adding another. Also: `hide()` fades windows out *before* teardown and empties `windows` first. Keep that ordering, or a `show()` arriving during the fade gets its fresh windows torn down.
+The overlay is full-screen, possibly on several displays, so per-frame redraws cost real CPU. A fixed gradient spun with a `repeatForever` rotation under a mask is cheap; re-blurring an `AngularGradient` inside a `TimelineView` doubled the app's CPU in 2.2.0. `MeshBackground`'s `TimelineView` is the one deliberate per-frame redraw (20 fps, paused under Reduce Motion). Measure with the demo overlay before adding another. Also: `hide()` fades windows out *before* teardown and empties `windows` first. Keep that ordering, or a `show()` arriving during the fade gets its fresh windows torn down.
 
 ### Debug demo mode, and what an unsigned Debug build does to your settings
 `DemoMode.swift` (Debug builds only) has two launch flags: `-SlapssDemoData <seconds>` replaces the calendar with a fixed demo day (hooked into `CalendarAggregator.start/performRefresh/refreshEventKitOnly`; the real scheduler runs on it, so its overlay fires too), and `-SlapssDemoOverlay <seconds>` shows the alert for a fake meeting (negative = live/late). Either flag skips onboarding. Theme and language come from UserDefaults' argument domain (`-slapss.theme forest`, `-slapss.appLanguage tr`). Numbers are parsed by hand, because the argument domain reads `-297` as the next flag.
@@ -176,17 +128,3 @@ carries `com.apple.security.get-task-allow`, which Xcode adds to any
 non-distribution build so a debugger can attach. App Store builds don't have it.
 Both documents say so, because "I built it myself and I count four" is the obvious
 next message.
-
-
-## Versioning
-
-- `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` live in `slapss.xcodeproj/project.pbxproj` (two occurrences each — Debug + Release).
-- **Only `MARKETING_VERSION` matters for a release.** Bump both its occurrences together, and always ask Can for the number first.
-- **`CURRENT_PROJECT_VERSION` is dead weight.** Xcode Cloud assigns the build number itself, sequentially per product, and overrides whatever the project says. The committed value is knowingly behind. Don't bump it, and don't trust it — the real counter lives in App Store Connect → Xcode Cloud → Settings → Build Number.
-
----
-
-## Engineering log
-
-Per-version engineering record (the *why*, traps hit, what was validated) lives in
-`ENGINEERING-LOG.md`. Add to it after every user-visible change, newest first.
