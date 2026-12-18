@@ -190,7 +190,7 @@ edit → bump MARKETING_VERSION (×2) → CHANGELOG.md → ENGINEERING-LOG.md �
 
 GitHub Release (tag, title, changelog body, label None, notarized Homebrew zip)
 theshiver/homebrew-tap: version + sha256 in Casks/slapss.rb → push
-slapss-web/changelog.html → push to main (Cloudflare publishes it)
+slapss-web/public/changelog.html → push to main (Cloudflare publishes it)
 
 None of the last three waits for App Store approval.
 ```
