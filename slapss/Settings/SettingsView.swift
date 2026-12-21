@@ -149,8 +149,10 @@ struct SettingsView: View {
 
             Section(lm["settings.section.theme"]) {
                 ThemeSwatchPicker()
-                AlertPreviewButton(theme: settings.theme, title: lm["settings.alert.preview"]) {
+                Button {
                     AlertPreview.show(settings: settings, lm: lm)
+                } label: {
+                    Label(lm["settings.alert.preview"], systemImage: "play.rectangle")
                 }
             }
 
@@ -710,49 +712,6 @@ private func calendarColorFromHex(_ hex: String?) -> Color {
         green: Double((value >> 8) & 0xFF) / 255,
         blue: Double(value & 0xFF) / 255
     )
-}
-
-/// Full-width call-to-action in the selected theme's accent gradient, the same
-/// colors as the Join button on the alert it launches.
-private struct AlertPreviewButton: View {
-    let theme: AppTheme
-    let title: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: "play.rectangle.fill")
-                .font(.system(size: 12, weight: .semibold))
-        }
-        .buttonStyle(AlertPreviewButtonStyle(theme: theme))
-        .clickCursor()
-    }
-}
-
-private struct AlertPreviewButtonStyle: ButtonStyle {
-    let theme: AppTheme
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        configuration.label
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .background(
-                shape.fill(
-                    LinearGradient(
-                        colors: [theme.accents.overlayCtaTop, theme.accents.overlayCtaBottom],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            )
-            .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 1))
-            .shadow(color: theme.accents.overlayCtaTop.opacity(0.35), radius: 6, y: 2)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-    }
 }
 
 private struct GoogleSettingsSection: View {
