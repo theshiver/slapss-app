@@ -84,10 +84,7 @@ final class OverlayWindowController {
         // mid-alert rebuild doesn't capture the overlay itself.
         let isFreshAlert = windows.isEmpty
         if isFreshAlert {
-            // Never remember Slapss itself (e.g. a preview already on screen):
-            // restoring focus to ourselves would strand the user in Settings.
-            let frontmost = NSWorkspace.shared.frontmostApplication
-            previousApp = frontmost == NSRunningApplication.current ? nil : frontmost
+            previousApp = NSWorkspace.shared.frontmostApplication
         }
 
         activePresentation = presentation
