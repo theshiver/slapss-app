@@ -606,6 +606,7 @@ final class AlertScheduler: ObservableObject {
         }
 
         guard let lm else { return }
+        AlertPreview.dismiss()
         overlayController.show(
             meeting: meeting,
             onJoin: { [weak self] in self?.handleJoin(meeting) },

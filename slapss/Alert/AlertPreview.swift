@@ -14,14 +14,20 @@ import Foundation
 enum AlertPreview {
     private static let controller = OverlayWindowController()
 
+    /// Closes the preview if it is up. A real alert calls this before it
+    /// opens so the fake meeting isn't left underneath it.
+    static func dismiss() {
+        controller.hide()
+    }
+
     static func show(settings: AppSettings, lm: LocalizationManager) {
         let start = Date().addingTimeInterval(90)
         let meeting = MeetingEvent(
-            id: "alert-preview", title: "Design review", startDate: start,
-            endDate: start.addingTimeInterval(30 * 60), location: "Room 4B",
+            id: "alert-preview", title: lm["settings.alert.preview.title"], startDate: start,
+            endDate: start.addingTimeInterval(30 * 60), location: lm["settings.alert.preview.location"],
             rawDetails: "https://meet.google.com/abc-defg-hij", calendarTitle: "Work",
             calendarColor: nil, source: .eventKit,
-            attendees: ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Linus Torvalds", "Margaret Hamilton"]
+            attendees: ["Alex Morgan", "Sam Rivera", "Jordan Lee", "Taylor Kim", "Casey Jones"]
         )
         let hide = { controller.hide() }
         controller.show(
