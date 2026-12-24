@@ -616,7 +616,8 @@ final class AlertScheduler: ObservableObject {
             onSnoozeUntilEnd: { [weak self] in self?.snoozeUntilEnd(meeting) },
             mirrorOnAllScreens: settings?.showAlertOnAllScreens ?? false,
             lm: lm,
-            theme: settings?.theme ?? .sunset
+            theme: settings?.theme ?? .sunset,
+            translucentBackdrop: settings?.translucentAlertBackdrop ?? false
         )
     }
 

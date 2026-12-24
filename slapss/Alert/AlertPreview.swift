@@ -39,7 +39,8 @@ enum AlertPreview {
             onSnoozeUntilEnd: hide,
             mirrorOnAllScreens: settings.showAlertOnAllScreens,
             lm: lm,
-            theme: settings.theme
+            theme: settings.theme,
+            translucentBackdrop: settings.translucentAlertBackdrop
         )
     }
 }

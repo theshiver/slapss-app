@@ -160,7 +160,8 @@ enum DemoMode {
             onSnoozeUntilEnd: hide,
             mirrorOnAllScreens: false,
             lm: LocalizationManager(),
-            theme: AppTheme(rawValue: UserDefaults.standard.string(forKey: "slapss.theme") ?? "") ?? .sunset
+            theme: AppTheme(rawValue: UserDefaults.standard.string(forKey: "slapss.theme") ?? "") ?? .sunset,
+            translucentBackdrop: UserDefaults.standard.bool(forKey: "slapss.translucentAlertBackdrop")
         )
     }
 }

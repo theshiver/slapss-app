@@ -89,6 +89,9 @@ struct AlertView: View {
     /// holds AppSettings weakly. Captured at fire time; a theme change while
     /// an overlay is on screen applies from the next alert on.
     let theme: AppTheme
+    /// Lets the desktop show faintly through the mesh. Captured at fire time,
+    /// like `theme`.
+    let translucentBackdrop: Bool
     let onJoin: () -> Void
     /// Non-nil only when the meeting is a reminder. Shows the Complete button
     /// instead of the Join button. Marks the EKReminder complete and dismisses.
@@ -114,8 +117,8 @@ struct AlertView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Opacity of the full-screen backdrop behind the card (1 = opaque).
-    private static let backdropOpacity = 0.65
+    /// Mesh opacity when `translucentBackdrop` is on (1 = opaque).
+    private static let translucentBackdropOpacity = 0.65
 
     private var state: AlertState {
         AlertState.compute(now: tick, start: meeting.startDate)
@@ -150,9 +153,9 @@ struct AlertView: View {
     var body: some View {
         ZStack {
             // The overlay window is clear, so fading the mesh lets the desktop
-            // show through. Reduce Transparency keeps it fully opaque.
+            // show through. Reduce Transparency wins over the setting.
             MeshBackground(palette: theme.meshPalette, energy: energy)
-                .opacity(reduceTransparency ? 1 : Self.backdropOpacity)
+                .opacity(translucentBackdrop && !reduceTransparency ? Self.translucentBackdropOpacity : 1)
                 .animation(.easeInOut(duration: 1.5), value: energy)
 
             // Subtle ambient vignette so the screen edges aren't quite as bright

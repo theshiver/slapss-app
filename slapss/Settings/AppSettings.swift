@@ -38,6 +38,7 @@ final class AppSettings: ObservableObject {
         static let menuBarMeetingVisibility = "slapss.menuBarMeetingVisibility"
         static let menuBarHideStartedMinutes = "slapss.menuBarHideStartedMinutes"
         static let showAlertOnAllScreens = "slapss.showAlertOnAllScreens"
+        static let translucentAlertBackdrop = "slapss.translucentAlertBackdrop"
         static let authUserByCalendar = "slapss.authUserByCalendar"
         static let enableGoogleAuthUser = "slapss.enableGoogleAuthUser"
         static let openMeetInChromeApp = AppSettings.openMeetInChromeAppKey
@@ -121,6 +122,13 @@ final class AppSettings: ObservableObject {
     /// false — most users have one screen and a single alert is enough.
     @Published var showAlertOnAllScreens: Bool {
         didSet { defaults.set(showAlertOnAllScreens, forKey: Key.showAlertOnAllScreens) }
+    }
+
+    /// When true, the desktop shows faintly through the full-screen alert's
+    /// backdrop. Default: false, because covering the screen is what makes
+    /// the alert hard to miss. Reduce Transparency overrides it.
+    @Published var translucentAlertBackdrop: Bool {
+        didSet { defaults.set(translucentAlertBackdrop, forKey: Key.translucentAlertBackdrop) }
     }
 
     /// Per-calendar Google `authuser` index. Keyed by EventKit calendar
@@ -296,6 +304,9 @@ final class AppSettings: ObservableObject {
         // Defaults to false, which UserDefaults.bool already returns for a
         // missing key — no explicit object(forKey:) dance needed.
         self.showAlertOnAllScreens = defaults.bool(forKey: Key.showAlertOnAllScreens)
+
+        // Defaults to false (UserDefaults.bool returns false for a missing key).
+        self.translucentAlertBackdrop = defaults.bool(forKey: Key.translucentAlertBackdrop)
 
         let storedAuthUser = defaults.dictionary(forKey: Key.authUserByCalendar) as? [String: Int] ?? [:]
         self.authUserByCalendar = storedAuthUser
