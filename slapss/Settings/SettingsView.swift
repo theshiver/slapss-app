@@ -149,6 +149,11 @@ struct SettingsView: View {
 
             Section(lm["settings.section.theme"]) {
                 ThemeSwatchPicker()
+                Button {
+                    AlertPreview.show(settings: settings, lm: lm)
+                } label: {
+                    Label(lm["settings.alert.preview"], systemImage: "play.rectangle")
+                }
             }
 
             Section(lm["settings.section.alert"]) {
