@@ -114,6 +114,9 @@ struct AlertView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Opacity of the full-screen backdrop behind the card (1 = opaque).
+    private static let backdropOpacity = 0.65
+
     private var state: AlertState {
         AlertState.compute(now: tick, start: meeting.startDate)
     }
@@ -146,7 +149,10 @@ struct AlertView: View {
 
     var body: some View {
         ZStack {
+            // The overlay window is clear, so fading the mesh lets the desktop
+            // show through. Reduce Transparency keeps it fully opaque.
             MeshBackground(palette: theme.meshPalette, energy: energy)
+                .opacity(reduceTransparency ? 1 : Self.backdropOpacity)
                 .animation(.easeInOut(duration: 1.5), value: energy)
 
             // Subtle ambient vignette so the screen edges aren't quite as bright
